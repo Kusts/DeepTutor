@@ -66,6 +66,7 @@ const fixture = vi.hoisted(() => ({
     onDeleteTurn?: (messageId: number) => void | Promise<void>
   } | null,
   setActiveSessionId: vi.fn(),
+  router: { push: vi.fn(), replace: vi.fn() },
   viewer: {
     openFileTab: vi.fn(),
     openWebTab: vi.fn(),
@@ -88,7 +89,7 @@ vi.mock('@/features/chat/ChatStateAdapter', () => ({
 vi.mock('@/features/chat/controllers/useChatRouteSession', () => ({
   useChatRouteSession: () => ({
     sessionId: fixture.routeSessionId,
-    router: { push: vi.fn(), replace: vi.fn() },
+    router: fixture.router,
   }),
 }))
 
@@ -266,6 +267,7 @@ vi.mock('@/components/watching/WatchingPane', () => ({
 }))
 
 const { default: ChatWorkspace } = await import('@/features/chat/components/ChatWorkspace')
+const { ChatCore } = await import('@/features/chat/components/ChatCore')
 
 function emptyChatState(): ChatState {
   return {
@@ -635,6 +637,28 @@ describe('ChatWorkspace smoke', () => {
     // The open tab only forgets the deleted message's anchor; a newer pending
     // selection is preserved by the id comparison inside the panel.
     expect(fixture.viewer.clearSideChatSource).toHaveBeenCalledWith('thread-1', 1)
+    view.unmount()
+  })
+
+  it('keeps classroom navigation inside /classroom instead of /chat', async () => {
+    // Mount with an empty draft, then assign a session id the way the adapter
+    // does. That fires the URL-sync effect — the strongest proof that the
+    // extracted core uses its routeBase for a real navigation.
+    const view = render(<ChatCore routeBase="/classroom" />)
+    await waitFor(() => expect(fixture.adapter.newSession).toHaveBeenCalled())
+
+    applyState({ sessionId: 'classroom-1' })
+    view.rerender(<ChatCore routeBase="/classroom" />)
+    await waitFor(() => expect(fixture.router.replace).toHaveBeenCalled())
+
+    const urls = [
+      ...fixture.router.push.mock.calls,
+      ...fixture.router.replace.mock.calls,
+    ].map(([url]) => String(url))
+    expect(urls.length).toBeGreaterThan(0)
+    expect(urls.some((url) => url.startsWith('/classroom'))).toBe(true)
+    expect(urls.some((url) => /(^|\/)chat(\/|\?|$)/.test(url))).toBe(false)
+    expect(document.body.innerHTML).not.toMatch(/href="\/chat([/?"]|$)/)
     view.unmount()
   })
 })

@@ -3,7 +3,7 @@
 import dynamic from "next/dynamic";
 import { useTranslation } from "react-i18next";
 
-import ChatWorkspace from "@/features/chat/components/ChatWorkspace";
+import ChatCore from "@/features/chat/components/ChatCore";
 import { useClassroomEnabled } from "@/hooks/useClassroomEnabled";
 
 import "./classroom-tokens.css";
@@ -17,9 +17,9 @@ const VoiceLayer = dynamic(
 );
 
 /**
- * The classroom is composition, not a copy of the chat surface: the existing
- * ChatWorkspace owns the conversation, and this page only adds the surrounding
- * classroom chrome. ChatWorkspace keeps its own /chat navigation for now.
+ * The classroom is composition, not a copy of the chat surface: ChatCore owns
+ * the conversation and this page only adds the surrounding classroom chrome.
+ * Passing routeBase keeps in-conversation navigation inside /classroom.
  */
 export function ClassroomWorkspace() {
   const { t } = useTranslation();
@@ -72,7 +72,7 @@ export function ClassroomWorkspace() {
       </header>
       <VoiceLayer />
       <div className="dt-page-grid min-h-0 flex-1">
-        <ChatWorkspace />
+        <ChatCore routeBase="/classroom" />
       </div>
     </div>
   );

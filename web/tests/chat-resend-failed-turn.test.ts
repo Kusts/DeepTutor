@@ -23,7 +23,7 @@ test("ChatMessageList renders Resend only for failed last assistant turn", () =>
 });
 
 test("ChatWorkspace wires resend props to ChatMessageList", () => {
-  const workspace = source("features/chat/components/ChatWorkspace.tsx");
+  const workspace = source("features/chat/components/ChatCore.tsx");
   assert.match(workspace, /resendLastMessage/);
   assert.match(workspace, /canResendLastTurn=\{state\.lastTurnFailed\}/);
   assert.match(workspace, /onResendLastTurn=\{handleResendMessage\}/);
@@ -46,7 +46,7 @@ test("failed submissions stay visibly unsent and recoverable (#1594)", () => {
   assert.match(list, /failedSubmission/);
   assert.match(list, /data-unsent="true"/);
   assert.match(list, /Not sent/);
-  const workspace = source("features/chat/components/ChatWorkspace.tsx");
+  const workspace = source("features/chat/components/ChatCore.tsx");
   assert.match(workspace, /state\.submissionFailed/);
   assert.match(workspace, /data-submission-error="true"/);
   const en = JSON.parse(source("locales/en/app.json"));
