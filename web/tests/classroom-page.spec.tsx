@@ -12,7 +12,7 @@ vi.mock("@/hooks/useClassroomEnabled", () => ({
     loading: fixture.loading,
   }),
 }));
-vi.mock("@/features/chat/components/ChatWorkspace", () => ({
+vi.mock("@/features/chat/components/ChatCore", () => ({
   default: () => <div data-testid="conversation">conversation</div>,
 }));
 // A sala compõe a sessão de voz, que lê o adaptador do chat. O provider real
