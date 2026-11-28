@@ -2648,6 +2648,19 @@
         "title": "ChatStarterSettingsUpdate",
         "type": "object"
       },
+      "ClassroomEnabledUpdate": {
+        "properties": {
+          "classroom_enabled": {
+            "title": "Classroom Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "classroom_enabled"
+        ],
+        "title": "ClassroomEnabledUpdate",
+        "type": "object"
+      },
       "ClipRequest": {
         "properties": {
           "favorite_metadata": {
@@ -55886,6 +55899,80 @@
           }
         },
         "summary": "Update Chat Starter Settings",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/classroom-enabled": {
+      "put": {
+        "description": "Persist the opt-in flag for the classroom surface.\n\nA personal UI preference (any authenticated user). The sidebar reads it\nfrom /api/settings; the default lives with the other interface defaults.",
+        "operationId": "update_classroom_enabled_api_settings_classroom_enabled_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "dt_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dt Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClassroomEnabledUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Classroom Enabled",
         "tags": [
           "settings"
         ]

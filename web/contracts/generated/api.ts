@@ -8579,6 +8579,29 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly "/api/settings/classroom-enabled": {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    /**
+     * Update Classroom Enabled
+     * @description Persist the opt-in flag for the classroom surface.
+     *
+     *     A personal UI preference (any authenticated user). The sidebar reads it
+     *     from /api/settings; the default lives with the other interface defaults.
+     */
+    readonly put: operations["update_classroom_enabled_api_settings_classroom_enabled_put"];
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly "/api/settings/display": {
     readonly parameters: {
       readonly query?: never;
@@ -13180,6 +13203,11 @@ export interface components {
       readonly ask_hint_enabled?: boolean | null;
       /** Trace Count */
       readonly trace_count: number;
+    };
+    /** ClassroomEnabledUpdate */
+    readonly ClassroomEnabledUpdate: {
+      /** Classroom Enabled */
+      readonly classroom_enabled: boolean;
     };
     /** ClipRequest */
     readonly ClipRequest: {
@@ -19173,6 +19201,8 @@ export type SchemaChatResponseTimeoutUpdate =
   components["schemas"]["ChatResponseTimeoutUpdate"];
 export type SchemaChatStarterSettingsUpdate =
   components["schemas"]["ChatStarterSettingsUpdate"];
+export type SchemaClassroomEnabledUpdate =
+  components["schemas"]["ClassroomEnabledUpdate"];
 export type SchemaClipRequest = components["schemas"]["ClipRequest"];
 export type SchemaCodexOAuthCallbackPayload =
   components["schemas"]["CodexOAuthCallbackPayload"];
@@ -38906,6 +38936,43 @@ export interface operations {
     readonly requestBody: {
       readonly content: {
         readonly "application/json": components["schemas"]["ChatStarterSettingsUpdate"];
+      };
+    };
+    readonly responses: {
+      /** @description Successful Response */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly "application/json": unknown;
+        };
+      };
+      /** @description Validation Error */
+      readonly 422: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  readonly update_classroom_enabled_api_settings_classroom_enabled_put: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: {
+        readonly Authorization?: string | null;
+      };
+      readonly path?: never;
+      readonly cookie?: {
+        readonly dt_token?: string | null;
+      };
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly "application/json": components["schemas"]["ClassroomEnabledUpdate"];
       };
     };
     readonly responses: {
