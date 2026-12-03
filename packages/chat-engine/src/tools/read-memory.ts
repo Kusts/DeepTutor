@@ -1,6 +1,6 @@
 /** Fixed L3 documents under server-owned grants; arguments cannot choose paths. */
 import { constants } from "node:fs";
-import { open, realpath } from "node:fs/promises";
+import { lstat, open, realpath } from "node:fs/promises";
 import { join, relative, isAbsolute, sep } from "node:path";
 import type { NativeInput, ToolResult } from "../native/types.js";
 import { result } from "./workspace.js";
@@ -17,8 +17,11 @@ async function layer(root: string, signal: AbortSignal): Promise<string> {
       const rel = relative(base, folder);
       if (isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`))
         throw new Error("Memory path leaves its admitted root");
+      const path = join(folder, `${slot}.md`);
+      if ((await lstat(path)).isSymbolicLink())
+        throw new Error("Memory document cannot be a symbolic link");
       file = await open(
-        join(folder, `${slot}.md`),
+        path,
         constants.O_RDONLY | constants.O_NOFOLLOW,
       );
       const info = await file.stat();
