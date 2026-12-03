@@ -223,6 +223,8 @@ export class AudioCapture {
   lastRms = 0;
   private _resumePromise: Promise<unknown> | null = null;
   private _stateHandler: (() => void) | null = null;
+  private _startGeneration = 0;
+  private _startPromise: Promise<CaptureAnalyser> | null = null;
 
   constructor({
     AudioContextCtor = (captureGlobals().AudioContext ?? captureGlobals().webkitAudioContext) as AudioCaptureOptions['AudioContextCtor'],
@@ -290,51 +292,87 @@ export class AudioCapture {
     return { ok: true, reason: null };
   }
 
-  async start(): Promise<CaptureAnalyser> {
-    if (this.active && this.analyser) return this.analyser;
-    const ctx = this.#ensureContext();
-    if (typeof this.getMedia !== 'function') {
-      throw new Error('getUserMedia indisponível neste navegador');
-    }
-    // getUserMedia é chamado no mesmo gesto (antes de qualquer await aqui).
-    const stream = await this.getMedia(AUDIO_CONSTRAINTS);
-    if (!stream?.getAudioTracks?.().length) throw new Error('Microfone não entregou faixas de áudio');
-    if (this._resumePromise) {
-      try { await this._resumePromise; } catch (error) { this.#issue('resume', error); }
-      this._resumePromise = null;
-    }
+  start(): Promise<CaptureAnalyser> {
+    if (this.active && this.analyser) return Promise.resolve(this.analyser);
+    if (this._startPromise) return this._startPromise;
 
-    this.stream = stream;
-    const track = stream.getAudioTracks()[0];
-    this.track = track;
-    if (track.muted) this.#issue('track_muted');
-    track.addEventListener('mute', () => this.#issue('track_muted'));
-    track.addEventListener('unmute', () => this.#issue('track_unmuted'));
-    track.addEventListener('ended', () => this.#issue('track_ended'));
-    this._stateHandler = () => {
-      const state = ctx.state;
-      if (state === 'interrupted') this.#issue('context_interrupted');
-      if (state === 'running') this.signalIssues = this.signalIssues.filter((i) => i.kind !== 'context_interrupted');
-      this.onStateChange({ state, at: this.now() });
+    const generation = this._startGeneration;
+    const pending = this.#start(generation);
+    this._startPromise = pending;
+    void pending.finally(() => {
+      if (this._startPromise === pending) this._startPromise = null;
+    }).catch(() => {});
+    return pending;
+  }
+
+  async #start(generation: number): Promise<CaptureAnalyser> {
+    const ensureCurrent = () => {
+      if (generation === this._startGeneration) return;
+      const error = new Error('Captura de microfone cancelada');
+      error.name = 'AbortError';
+      throw error;
     };
-    ctx.addEventListener?.('statechange', this._stateHandler);
 
-    this.source = ctx.createMediaStreamSource(stream);
-    this.analyser = ctx.createAnalyser();
-    this.analyser.fftSize = 1024;
-    this.analyser.smoothingTimeConstant = 0;
-    this.silentGain = ctx.createGain();
-    this.silentGain.gain.value = 0;
+    try {
+      const ctx = this.#ensureContext();
+      if (typeof this.getMedia !== 'function') {
+        throw new Error('getUserMedia indisponível neste navegador');
+      }
+      // getUserMedia é chamado no mesmo gesto (antes de qualquer await aqui).
+      const stream = await this.getMedia(AUDIO_CONSTRAINTS);
+      if (generation !== this._startGeneration) {
+        for (const track of stream?.getTracks?.() ?? []) track.stop();
+        ensureCurrent();
+      }
+      if (!stream?.getAudioTracks?.().length) {
+        for (const track of stream?.getTracks?.() ?? []) track.stop();
+        throw new Error('Microfone não entregou faixas de áudio');
+      }
+      if (this._resumePromise) {
+        try { await this._resumePromise; } catch (error) { this.#issue('resume', error); }
+        this._resumePromise = null;
+      }
+      if (generation !== this._startGeneration) {
+        for (const track of stream.getTracks()) track.stop();
+        ensureCurrent();
+      }
 
-    await this.#attachProcessor();
-    this.source.connect(this.analyser);
-    this.analyser.connect(this.node as CaptureProcessor);
-    (this.node as CaptureProcessor).connect(this.silentGain);
-    this.silentGain.connect(ctx.destination);
+      this.stream = stream;
+      const track = stream.getAudioTracks()[0];
+      this.track = track;
+      if (track.muted) this.#issue('track_muted');
+      track.addEventListener('mute', () => this.#issue('track_muted'));
+      track.addEventListener('unmute', () => this.#issue('track_unmuted'));
+      track.addEventListener('ended', () => this.#issue('track_ended'));
+      this._stateHandler = () => {
+        const state = ctx.state;
+        if (state === 'interrupted') this.#issue('context_interrupted');
+        if (state === 'running') this.signalIssues = this.signalIssues.filter((i) => i.kind !== 'context_interrupted');
+        this.onStateChange({ state, at: this.now() });
+      };
+      ctx.addEventListener?.('statechange', this._stateHandler);
 
-    this.active = true;
-    this.recordingSince = this.now();
-    return this.analyser;
+      this.source = ctx.createMediaStreamSource(stream);
+      this.analyser = ctx.createAnalyser();
+      this.analyser.fftSize = 1024;
+      this.analyser.smoothingTimeConstant = 0;
+      this.silentGain = ctx.createGain();
+      this.silentGain.gain.value = 0;
+
+      await this.#attachProcessor();
+      ensureCurrent();
+      this.source.connect(this.analyser);
+      this.analyser.connect(this.node as CaptureProcessor);
+      (this.node as CaptureProcessor).connect(this.silentGain);
+      this.silentGain.connect(ctx.destination);
+
+      this.active = true;
+      this.recordingSince = this.now();
+      return this.analyser;
+    } catch (error) {
+      this.stop();
+      throw error;
+    }
   }
 
   async #attachProcessor(): Promise<void> {
@@ -466,6 +504,7 @@ export class AudioCapture {
   }
 
   stop(): void {
+    this._startGeneration += 1;
     if (this.node) {
       this.node.port?.postMessage?.({ type: 'stop' });
       try { this.node.disconnect(); } catch { /* já desconectado */ }

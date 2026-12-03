@@ -210,6 +210,11 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
   const mouthRef = useRef<MouthController | null>(null);
   const limiterRef = useRef<VoiceLimiterLike | null>(null);
   const startedRef = useRef(false);
+  const startInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  const startGenerationRef = useRef(0);
+  const transcriptionGenerationRef = useRef(0);
+  const playbackGenerationRef = useRef(0);
   const awaitingReplyRef = useRef(false);
   const spokenKeyRef = useRef<string | null>(null);
   const baseAnswerKeyRef = useRef<string | null>(null);
@@ -267,11 +272,13 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
         return output ? output.createPlayer(url) : silentPlayer(url);
       },
       onFirstAudio: (event) => {
+        if (!mountedRef.current || !startedRef.current) return;
         vadRef.current?.setPlaybackActive(true);
         mouthRef.current?.release();
         setVoicePhase("explaining", event.turnId);
       },
       onChunkPlayed: (event) => {
+        if (!mountedRef.current || !startedRef.current) return;
         vadRef.current?.setPlaybackActive(true);
         setVoicePhase("explaining", event.turnId);
         bus?.emit("tts-chunk", {
@@ -282,11 +289,13 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
         });
       },
       onDrain: () => {
+        if (!mountedRef.current) return;
         vadRef.current?.setPlaybackActive(false);
         bus?.emit("tts-drain", {});
         setVoicePhase(startedRef.current ? "listening" : "idle");
       },
       onError: (event) => {
+        if (!mountedRef.current) return;
         bump("erros");
         bus?.emit("tts-error", {
           message: event.error instanceof Error ? event.error.name : "Error",
@@ -322,11 +331,19 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
   /** Voz → transcrição → turno no chat. Nunca envia texto ao barramento. */
   const handleTranscription = useCallback(
     async (capture: VoiceCaptureLike, durationMs: number) => {
+      const generation = transcriptionGenerationRef.current;
+      const isCurrent = () =>
+        mountedRef.current &&
+        startedRef.current &&
+        generation === transcriptionGenerationRef.current;
+      if (!isCurrent()) return;
+
       const d = depsRef.current;
-        const now = d.now ?? Date.now;
+      const now = d.now ?? Date.now;
       setVoicePhase("thinking");
       try {
         const clip = await capture.finalizeClip();
+        if (!isCurrent()) return;
         if (!clip) {
           setVoicePhase("listening");
           return;
@@ -338,7 +355,9 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
           magic: "RIFF",
         });
 
-        if (!(await ensureLimiter().waitForSlot())) {
+        const hasSlot = await ensureLimiter().waitForSlot();
+        if (!isCurrent()) return;
+        if (!hasSlot) {
           bus?.emit("transcricao-descartada", {
             reason: "rate_limit",
             chars: 0,
@@ -350,6 +369,7 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
 
         const transcribe = d.transcribe ?? transcribeAudio;
         const bruto = await transcribe(clip.blob, { language: "pt" });
+        if (!isCurrent()) return;
         const anterior = lastTextRef.current;
         const classificacao = classifyTranscription(bruto, {
           durationMs: clip.durationMs,
@@ -390,6 +410,7 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
           bus?.emit("aviso", { texto: "Chat indisponível", motivo: "sendMessage" });
         }
       } catch (error) {
+        if (!isCurrent()) return;
         bump("erros");
         if (isRateLimitError(error)) {
           // waitForSlot() já consumiu um timestamp; registerError devolve o
@@ -411,7 +432,7 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
 
   const speakFinal = useCallback(
     (markdown: string, turnId: string) => {
-        const chunks = speakableGroups(markdown);
+      const chunks = speakableGroups(markdown);
       if (!chunks.length) {
         setVoicePhase("listening");
         return;
@@ -428,11 +449,17 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
   );
 
   const start = useCallback(async () => {
-    if (startedRef.current) return;
+    if (startedRef.current || startInFlightRef.current) return;
+    startInFlightRef.current = true;
+    const generation = ++startGenerationRef.current;
+    const isCurrent = () =>
+      mountedRef.current && generation === startGenerationRef.current;
     const d = depsRef.current;
-    const now = d.now ?? Date.now;
     const session = d.setSessionType ?? setAudioSessionType;
     setVoicePhase("connecting");
+    let output: VoiceOutputLike | null = null;
+    let capture: VoiceCaptureLike | null = null;
+    let vad: VoiceVadLike | null = null;
 
     try {
       const outputOptions: AudioOutputOptions = {
@@ -443,11 +470,16 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
           });
         },
       };
-      const output = d.createOutput
+      output = d.createOutput
         ? d.createOutput(outputOptions)
         : new WebAudioOutput(outputOptions);
       outputRef.current = output;
       await output.unlock();
+      if (!isCurrent()) {
+        output.stop();
+        if (outputRef.current === output) outputRef.current = null;
+        return;
+      }
       bus?.emit("audio-state", { state: output.state, unlocked: output.unlocked });
       // A saída sozinha usa 'playback'; com microfone ativo usa 'play-and-record'.
       session("playback");
@@ -457,49 +489,62 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
         // (OutputContext e CaptureContext descrevem o mesmo nó em runtime).
         context: output.sharedContext as AudioCaptureOptions["context"] | null,
       };
-      const capture = d.createCapture
+      const captureInstance = d.createCapture
         ? d.createCapture(captureOptions)
         : new AudioCapture(captureOptions);
-      captureRef.current = capture;
+      capture = captureInstance;
+      captureRef.current = captureInstance;
       session("play-and-record");
       bus?.emit("audio-session", { capture: "play-and-record", output: "playback" });
 
-      const analyser = await capture.start();
+      const analyser = await captureInstance.start();
+      if (!isCurrent()) {
+        captureInstance.stop();
+        output.stop();
+        if (captureRef.current === captureInstance) captureRef.current = null;
+        if (outputRef.current === output) outputRef.current = null;
+        session("playback");
+        return;
+      }
       const vadOptions: EnergyVadOptions = {
         analyser,
         onSpeechStart: (event) => {
+          if (!isCurrent() || !startedRef.current) return;
           bus?.emit("speech-start", {
             at: event.at,
             rms: event.rms,
             playbackActive: event.playbackActive,
             continuacao: isContinuation(lastSpeechEndRef.current, event.at),
           });
-          capture.resetRecording();
+          captureInstance.resetRecording();
           mouthRef.current?.release();
           setVoicePhase("listening");
         },
         onSpeechEnd: (event) => {
+          if (!isCurrent() || !startedRef.current) return;
           lastSpeechEndRef.current = event.at;
           bus?.emit("speech-end", {
             at: event.at,
             reason: event.reason,
             durationMs: event.durationMs,
           });
-          void handleTranscription(capture, event.durationMs);
+          void handleTranscription(captureInstance, event.durationMs);
         },
         onSample: (debug) => {
-          const t = now();
+          if (!isCurrent() || !startedRef.current) return;
+          const t = (d.now ?? Date.now)();
           if (t - lastLevelAtRef.current >= 100) {
             lastLevelAtRef.current = t;
             setLevel(Math.min(1, Math.round(debug.rms * 400) / 100));
           }
         },
         onDiscard: (event) => {
+          if (!isCurrent() || !startedRef.current) return;
           bus?.emit("vad-descartado", { ...event });
           bump("descartesVad");
         },
       };
-      const vad = d.createVad
+      vad = d.createVad
         ? d.createVad(vadOptions)
         : new EnergyVad(vadOptions);
       vadRef.current = vad;
@@ -508,37 +553,61 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
       startedRef.current = true;
       setVoicePhase("listening");
     } catch (error) {
-      bump("erros");
-      bus?.emit("audio-bloqueado", {
-        reason: error instanceof Error ? error.name : "Error",
-      });
-      setVoicePhase("error");
+      vad?.stop();
+      capture?.stop();
+      output?.stop();
+      if (vadRef.current === vad) vadRef.current = null;
+      if (captureRef.current === capture) captureRef.current = null;
+      if (outputRef.current === output) outputRef.current = null;
+      session("playback");
+      if (isCurrent()) {
+        bump("erros");
+        bus?.emit("audio-bloqueado", {
+          reason: error instanceof Error ? error.name : "Error",
+        });
+        setVoicePhase("error");
+      }
+    } finally {
+      startInFlightRef.current = false;
     }
   }, [bump, bus, ensureMouth, handleTranscription, setVoicePhase]);
 
   const stop = useCallback(() => {
     const d = depsRef.current;
-    if (!startedRef.current && !ttsRef.current && !outputRef.current) return;
+    const hasActivity =
+      startedRef.current ||
+      startInFlightRef.current ||
+      Boolean(vadRef.current || captureRef.current || outputRef.current || ttsRef.current);
+    if (!hasActivity) return;
 
+    startGenerationRef.current += 1;
+    transcriptionGenerationRef.current += 1;
+    playbackGenerationRef.current += 1;
     startedRef.current = false;
     awaitingReplyRef.current = false;
     if (typeof chatApi.cancelStreamingTurn === "function") {
       chatApi.cancelStreamingTurn();
     }
-    vadRef.current?.stop();
-    captureRef.current?.stop();
-    outputRef.current?.stop();
-    ttsRef.current?.stop();
-    mouthRef.current?.dispose();
+    const vad = vadRef.current;
+    const capture = captureRef.current;
+    const output = outputRef.current;
+    const tts = ttsRef.current;
+    const mouth = mouthRef.current;
     vadRef.current = null;
     captureRef.current = null;
+    outputRef.current = null;
     ttsRef.current = null;
     mouthRef.current = null;
+    vad?.stop();
+    capture?.stop();
+    output?.stop();
+    tts?.stop();
+    mouth?.dispose();
     limiterRef.current = null;
     currentTurnRef.current = null;
     (d.setSessionType ?? setAudioSessionType)("playback");
     bus?.emit("audio-state", {
-      state: outputRef.current?.state ?? "none",
+      state: output?.state ?? "none",
       unlocked: false,
     });
     setLevel(0);
@@ -547,6 +616,8 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
 
   const interrupt = useCallback(() => {
     const reason = "barge-in";
+    transcriptionGenerationRef.current += 1;
+    playbackGenerationRef.current += 1;
     bump("interrupcoes");
 
     if (typeof chatApi.cancelStreamingTurn === "function") {
@@ -601,19 +672,40 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
     awaitingReplyRef.current = false;
     // Defere a atualização de fase para fora do efeito: o compilador React
     // proíbe setState síncrono em efeito (cascading renders).
-    queueMicrotask(() => speakFinal(markdown, turnId));
+    const generation = playbackGenerationRef.current;
+    queueMicrotask(() => {
+      if (
+        mountedRef.current &&
+        startedRef.current &&
+        generation === playbackGenerationRef.current
+      ) {
+        speakFinal(markdown, turnId);
+      }
+    });
   }, [messages, isStreaming, speakFinal]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      startGenerationRef.current += 1;
+      transcriptionGenerationRef.current += 1;
+      playbackGenerationRef.current += 1;
+      startedRef.current = false;
+      awaitingReplyRef.current = false;
       vadRef.current?.stop();
       captureRef.current?.stop();
       outputRef.current?.stop();
       ttsRef.current?.stop();
       mouthRef.current?.dispose();
-    },
-    [],
-  );
+      vadRef.current = null;
+      captureRef.current = null;
+      outputRef.current = null;
+      ttsRef.current = null;
+      mouthRef.current = null;
+      (depsRef.current.setSessionType ?? setAudioSessionType)("playback");
+    };
+  }, []);
 
   return {
     phase,

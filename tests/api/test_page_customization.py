@@ -63,6 +63,7 @@ def test_learner_can_edit_personal_pages_but_not_runtime():
         ("GET", "/api/settings/page-customization"),
         ("PUT", "/api/settings/page-customization/chat"),
         ("PUT", "/api/settings/page-customization/learning"),
+        ("PUT", "/api/settings/classroom-enabled"),
     ]:
         assert _learning_surface_for_path(path, method=method, route_path=path) == "chat"
     assert (

@@ -951,17 +951,21 @@ export function ChatCore({
       const destination = row.preferences?.workspace_id || null;
       applySessionOrganization({ ...row, content_workspace_id: destination || "" });
       configureSession({ workspaceId: destination }, state.sessionKey);
+      const targetRoute = sessionRoute({
+        ...row,
+        message_count: row.messages?.length ?? 0,
+        last_message: "",
+        content_workspace_id: destination || "",
+      });
+      const chatPath = `${DEFAULT_CHAT_ROUTE_BASE}/`;
       navigateTask(
-        sessionRoute({
-          ...row,
-          message_count: row.messages?.length ?? 0,
-          last_message: "",
-          content_workspace_id: destination || "",
-        }),
+        targetRoute.startsWith(chatPath)
+          ? chatUrl(routeBase, targetRoute.slice(chatPath.length))
+          : targetRoute,
         router.push,
       );
     },
-    [applySessionOrganization, configureSession, router, state.sessionKey],
+    [applySessionOrganization, configureSession, router, routeBase, state.sessionKey],
   );
   const startNewChat = useCallback(() => {
     newSession({ workspaceId: state.workspaceId });

@@ -92,7 +92,12 @@ class FakeWorkletNode {
   disconnect() {}
 }
 
-function harness(opts: { sampleRate?: number; failWorklet?: boolean; noWorkletCtor?: boolean } = {}) {
+function harness(opts: {
+  sampleRate?: number;
+  failWorklet?: boolean;
+  noWorkletCtor?: boolean;
+  beforeMediaReturn?: () => Promise<void>;
+} = {}) {
   const ctx = fakeContext(opts);
   const track = fakeTrack();
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
@@ -100,6 +105,7 @@ function harness(opts: { sampleRate?: number; failWorklet?: boolean; noWorkletCt
   const getMedia = async (constraints: MediaStreamConstraints) => {
     ordem.push(`getUserMedia:${ctx.calls.includes('resume') ? 'contexto-antes' : 'contexto-depois'}`);
     void constraints;
+    await opts.beforeMediaReturn?.();
     return stream;
   };
   function FakeContextCtor() { ordem.push('new AudioContext'); return ctx; }
@@ -115,6 +121,21 @@ function harness(opts: { sampleRate?: number; failWorklet?: boolean; noWorkletCt
 }
 
 describe('captura de microfone', () => {
+  it('encerra a faixa se getUserMedia retornar depois de stop', async () => {
+    let liberar!: () => void;
+    const aguardandoPermissao = new Promise<void>((resolve) => { liberar = resolve; });
+    const { capture, track } = harness({ beforeMediaReturn: () => aguardandoPermissao });
+    const pending = capture.start();
+
+    capture.stop();
+    liberar();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(track.readyState).toBe('ended');
+    expect(capture.active).toBe(false);
+    expect(capture.stream).toBeNull();
+  });
+
   it('nasce no gesto: contexto antes do getUserMedia, constraints e grafo até destination', async () => {
     const { capture, ctx, ordem } = harness();
     const analyser = await capture.start();

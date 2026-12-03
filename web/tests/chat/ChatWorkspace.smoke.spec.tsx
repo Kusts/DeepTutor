@@ -5,8 +5,10 @@ import { updateRecoveryPrincipal } from '@/lib/recovery-principal'
 import { initI18n } from '@/i18n/init'
 import type { ChatState, MessageItem } from '@/features/chat/ChatStateAdapter'
 import type { StreamEvent } from '@/features/chat/model/protocol'
-import { updateSessionOrganization } from '@/lib/session-api'
+import { updateSessionOrganization, type SessionDetail } from '@/lib/session-api'
 import type { SessionSummary } from '@/lib/session-api'
+import type { ChatWorkspaceRegistration } from '@/lib/workspaces-api'
+import { registerWorkspaceNavigator } from '@/lib/workspace-scope'
 
 initI18n('en')
 
@@ -60,6 +62,7 @@ const fixture = vi.hoisted(() => ({
   routeSessionId: null as string | null,
   listKnowledgeBases: vi.fn(async (): Promise<Array<Record<string, unknown>>> => []),
   composerProps: null as Record<string, unknown> | null,
+  workspaces: [] as ChatWorkspaceRegistration[],
   listProps: null as {
     messages: MessageItem[]
     isStreaming: boolean
@@ -153,7 +156,7 @@ vi.mock('@/context/AppShellContext', () => ({
 }))
 
 vi.mock('@/hooks/useChatWorkspaces', () => ({
-  useChatWorkspaces: () => ({ workspaces: [], error: '' }),
+  useChatWorkspaces: () => ({ workspaces: fixture.workspaces, error: '' }),
 }))
 
 vi.mock('@/hooks/useWorkspaceBinding', () => ({
@@ -191,6 +194,8 @@ vi.mock('@/lib/session-api', () => ({
     title: '',
     preferences: {},
   })),
+  sessionWorkspaceId: (session?: SessionSummary) =>
+    session?.content_workspace_id ?? session?.preferences?.workspace_id ?? '',
   deleteSession: vi.fn(async () => undefined),
   listSessionThreads: vi.fn(async () => []),
 }))
@@ -344,6 +349,7 @@ describe('ChatWorkspace smoke', () => {
     fixture.routeSessionId = null
     fixture.listKnowledgeBases.mockResolvedValue([])
     fixture.composerProps = null
+    fixture.workspaces = []
     fixture.listProps = null
     fixture.extraCapabilities = []
     fixture.adapter.state = emptyChatState()
@@ -701,6 +707,50 @@ describe('ChatWorkspace smoke', () => {
     expect(urls.some((url) => /(^|\/)chat(\/|\?|$)/.test(url))).toBe(false)
     expect(document.body.innerHTML).not.toMatch(/href="\/chat([/?"]|$)/)
     view.unmount()
+  })
+
+  it('keeps moved chats under the Classroom route base', async () => {
+    const previousUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`
+    window.history.replaceState({}, '', '/classroom?dt_workspace=ws-source')
+    const view = render(<ChatCore routeBase="/classroom" />)
+    const unregisterNavigator = registerWorkspaceNavigator(path => fixture.router.push(path))
+    try {
+      applyState({ sessionId: 'moved-session', sessionKey: 'moved-session', workspaceId: 'ws-source' })
+      fixture.workspaces = [{
+        workspace_id: 'ws-destination',
+        kind: 'workspace',
+        follows_root: true,
+        display_name: 'Destination',
+        path: '/materials/destination',
+        archived: false,
+        status: 'ready',
+        error: '',
+        created_at: '',
+      }]
+      const movedRow: SessionDetail = {
+        id: 'moved-session',
+        session_id: 'moved-session',
+        title: 'Moved session',
+        created_at: 1,
+        updated_at: 1,
+        messages: [],
+        preferences: { workspace_id: 'ws-destination' },
+      }
+      vi.mocked(updateSessionOrganization).mockResolvedValueOnce(movedRow)
+      view.rerender(<ChatCore routeBase="/classroom" />)
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Conversation actions' })).toBeEnabled())
+      fireEvent.click(screen.getByRole('button', { name: 'Conversation actions' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Destination' }))
+      await waitFor(() =>
+        expect(fixture.router.push).toHaveBeenCalledWith(
+          '/classroom/moved-session?dt_workspace=ws-destination',
+        ),
+      )
+    } finally {
+      view.unmount()
+      unregisterNavigator()
+      window.history.replaceState({}, '', previousUrl || '/')
+    }
   })
 })
 
