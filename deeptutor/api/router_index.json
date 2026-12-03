@@ -1,5 +1,5 @@
 {
-  "fingerprint": "bbc98fdb1a732a745f75806db20d999e915742e1577aab3a91db5301b97de6ff",
+  "fingerprint": "5dee983f848f7303ddf9142d8f267d0e8e8d51197ffcf113726d82d3eb62607f",
   "routers": {
     "deeptutor.api.routers.auth:router": [
       {
@@ -4012,6 +4012,14 @@
       {
         "path": "/voice-autoplay",
         "name": "update_voice_autoplay",
+        "kind": "http",
+        "methods": [
+          "PUT"
+        ]
+      },
+      {
+        "path": "/classroom-enabled",
+        "name": "update_classroom_enabled",
         "kind": "http",
         "methods": [
           "PUT"
