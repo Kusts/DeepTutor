@@ -390,6 +390,62 @@ describe("useVoiceSession", () => {
     expect(h.setSessionType).toHaveBeenLastCalledWith("playback");
   });
 
+  it.each(["stop", "interrupt"] as const)(
+    "permite reiniciar após %s antes de concluir a tentativa cancelada",
+    async (action) => {
+      const h = makeHarness();
+      const firstPermission = deferred<Awaited<ReturnType<FakeCapture["start"]>>>();
+      const secondPermission = deferred<Awaited<ReturnType<FakeCapture["start"]>>>();
+      const firstCapture = h.capture;
+      const secondCapture = new FakeCapture(null);
+      const secondOutput = new FakeOutput();
+      firstCapture.start = vi.fn(() => {
+        firstCapture.started += 1;
+        return firstPermission.promise;
+      });
+      secondCapture.start = vi.fn(() => {
+        secondCapture.started += 1;
+        return secondPermission.promise;
+      });
+      const { result } = renderHook(() => useVoiceSession(h.deps));
+      let firstStart!: Promise<void>;
+      let secondStart!: Promise<void>;
+
+      act(() => {
+        firstStart = result.current.start();
+      });
+      await waitFor(() => expect(firstCapture.started).toBe(1));
+      if (action === "stop") act(() => result.current.stop());
+      else act(() => result.current.interrupt());
+
+      h.deps.createCapture = () => secondCapture;
+      h.deps.createOutput = () => secondOutput;
+      act(() => {
+        secondStart = result.current.start();
+      });
+      await waitFor(() => expect(secondCapture.started).toBe(1));
+      expect(h.setSessionType).toHaveBeenLastCalledWith("play-and-record");
+
+      await act(async () => {
+        firstPermission.resolve(firstCapture.analyser);
+        await firstStart;
+      });
+      expect(h.setSessionType).toHaveBeenLastCalledWith("play-and-record");
+      expect(secondOutput.stopped).toBe(0);
+      expect(secondCapture.stopped).toBe(0);
+
+      act(() => void result.current.start());
+      expect(secondCapture.start).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        secondPermission.resolve(secondCapture.analyser);
+        await secondStart;
+      });
+      expect(FakeVad.last?.started).toBe(1);
+      expect(result.current.phase).toBe("listening");
+    },
+  );
+
   it.each(["stop", "interrupt", "unmount"] as const)(
     "descarta a transcrição que termina depois de %s",
     async (action) => {

@@ -503,7 +503,6 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
         output.stop();
         if (captureRef.current === captureInstance) captureRef.current = null;
         if (outputRef.current === output) outputRef.current = null;
-        session("playback");
         return;
       }
       const vadOptions: EnergyVadOptions = {
@@ -559,8 +558,8 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
       if (vadRef.current === vad) vadRef.current = null;
       if (captureRef.current === capture) captureRef.current = null;
       if (outputRef.current === output) outputRef.current = null;
-      session("playback");
       if (isCurrent()) {
+        session("playback");
         bump("erros");
         bus?.emit("audio-bloqueado", {
           reason: error instanceof Error ? error.name : "Error",
@@ -568,7 +567,9 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
         setVoicePhase("error");
       }
     } finally {
-      startInFlightRef.current = false;
+      if (generation === startGenerationRef.current) {
+        startInFlightRef.current = false;
+      }
     }
   }, [bump, bus, ensureMouth, handleTranscription, setVoicePhase]);
 
@@ -581,6 +582,7 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
     if (!hasActivity) return;
 
     startGenerationRef.current += 1;
+    startInFlightRef.current = false;
     transcriptionGenerationRef.current += 1;
     playbackGenerationRef.current += 1;
     startedRef.current = false;
@@ -622,6 +624,7 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
 
     if (startInFlightRef.current && !startedRef.current) {
       startGenerationRef.current += 1;
+      startInFlightRef.current = false;
       const vad = vadRef.current;
       const capture = captureRef.current;
       const output = outputRef.current;
@@ -703,6 +706,7 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
     return () => {
       mountedRef.current = false;
       startGenerationRef.current += 1;
+      startInFlightRef.current = false;
       transcriptionGenerationRef.current += 1;
       playbackGenerationRef.current += 1;
       startedRef.current = false;
