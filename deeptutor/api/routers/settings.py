@@ -2340,8 +2340,9 @@ async def update_voice_autoplay(update: VoiceAutoplayUpdate):
 async def update_classroom_enabled(update: ClassroomEnabledUpdate):
     """Persist the opt-in flag for the classroom surface.
 
-    A personal UI preference (any authenticated user). The sidebar reads it
-    from /api/settings; the default lives with the other interface defaults.
+    A personal UI preference for accounts allowed to use the chat surface.
+    This flag controls Classroom navigation; it does not grant chat access.
+    The sidebar reads it from /api/settings, and new accounts default to off.
     """
     patch_ui_settings(classroom_enabled=update.classroom_enabled)
     return {"classroom_enabled": update.classroom_enabled}
