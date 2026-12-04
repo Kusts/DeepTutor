@@ -752,6 +752,54 @@ describe('ChatWorkspace smoke', () => {
       window.history.replaceState({}, '', previousUrl || '/')
     }
   })
+
+  it('keeps moved reading sessions on their specialized route', async () => {
+    const previousUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`
+    window.history.replaceState({}, '', '/classroom?dt_workspace=ws-source')
+    const view = render(<ChatCore routeBase="/classroom" />)
+    const unregisterNavigator = registerWorkspaceNavigator(path => fixture.router.push(path))
+    try {
+      applyState({ sessionId: 'moved-session', sessionKey: 'moved-session', workspaceId: 'ws-source' })
+      fixture.workspaces = [{
+        workspace_id: 'ws-destination',
+        kind: 'workspace',
+        follows_root: true,
+        display_name: 'Destination',
+        path: '/materials/destination',
+        archived: false,
+        status: 'ready',
+        error: '',
+        created_at: '',
+      }]
+      const movedRow: SessionDetail = {
+        id: 'moved-session',
+        session_id: 'moved-session',
+        title: 'Moved reading session',
+        created_at: 1,
+        updated_at: 1,
+        messages: [],
+        preferences: {
+          workspace_id: 'ws-destination',
+          workspace_mode: 'immersive_reading',
+          reading_workspace_id: 'rw_42',
+        },
+      }
+      vi.mocked(updateSessionOrganization).mockResolvedValueOnce(movedRow)
+      view.rerender(<ChatCore routeBase="/classroom" />)
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Conversation actions' })).toBeEnabled())
+      fireEvent.click(screen.getByRole('button', { name: 'Conversation actions' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Destination' }))
+      await waitFor(() =>
+        expect(fixture.router.push).toHaveBeenCalledWith(
+          '/learning/reading/rw_42/sessions/moved-session?dt_workspace=ws-destination',
+        ),
+      )
+    } finally {
+      view.unmount()
+      unregisterNavigator()
+      window.history.replaceState({}, '', previousUrl || '/')
+    }
+  })
 })
 
 describe('ChatWorkspace quiz settings sheet', () => {
