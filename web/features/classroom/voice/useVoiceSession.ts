@@ -620,6 +620,20 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
     playbackGenerationRef.current += 1;
     bump("interrupcoes");
 
+    if (startInFlightRef.current && !startedRef.current) {
+      startGenerationRef.current += 1;
+      const vad = vadRef.current;
+      const capture = captureRef.current;
+      const output = outputRef.current;
+      vadRef.current = null;
+      captureRef.current = null;
+      outputRef.current = null;
+      vad?.stop();
+      capture?.stop();
+      output?.stop();
+      (depsRef.current.setSessionType ?? setAudioSessionType)("playback");
+    }
+
     if (typeof chatApi.cancelStreamingTurn === "function") {
       chatApi.cancelStreamingTurn();
     }
@@ -638,7 +652,7 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
   }, [bump, bus, chatApi, setVoicePhase]);
 
   const toggleMic = useCallback(() => {
-    if (startedRef.current) stop();
+    if (startedRef.current || startInFlightRef.current) stop();
     else void start();
   }, [start, stop]);
 

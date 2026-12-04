@@ -338,6 +338,58 @@ describe("useVoiceSession", () => {
     expect(result.current.phase).toBe("idle");
   });
 
+  it("cancela a inicialização pendente quando a sessão é interrompida", async () => {
+    const h = makeHarness();
+    const permission = deferred<Awaited<ReturnType<FakeCapture["start"]>>>();
+    h.capture.start = vi.fn(() => {
+      h.capture.started += 1;
+      return permission.promise;
+    });
+    const { result } = renderHook(() => useVoiceSession(h.deps));
+    let pendingStart!: Promise<void>;
+
+    act(() => {
+      pendingStart = result.current.start();
+    });
+    await waitFor(() => expect(h.capture.started).toBe(1));
+    act(() => result.current.interrupt());
+    expect(h.capture.stopped).toBeGreaterThanOrEqual(1);
+    expect(h.output.stopped).toBeGreaterThanOrEqual(1);
+
+    await act(async () => {
+      permission.resolve(h.capture.analyser);
+      await pendingStart;
+    });
+    await waitFor(() => expect(result.current.phase).toBe("interrupted"));
+    expect(h.capture.stopped).toBeGreaterThanOrEqual(2);
+    expect(FakeVad.last).toBeNull();
+    expect(h.setSessionType).toHaveBeenLastCalledWith("playback");
+  });
+
+  it("a segunda alternância cancela a inicialização pendente", async () => {
+    const h = makeHarness();
+    const permission = deferred<Awaited<ReturnType<FakeCapture["start"]>>>();
+    h.capture.start = vi.fn(() => {
+      h.capture.started += 1;
+      return permission.promise;
+    });
+    const { result } = renderHook(() => useVoiceSession(h.deps));
+
+    act(() => result.current.toggleMic());
+    await waitFor(() => expect(h.capture.started).toBe(1));
+    act(() => result.current.toggleMic());
+    expect(h.capture.stopped).toBeGreaterThanOrEqual(1);
+
+    await act(async () => {
+      permission.resolve(h.capture.analyser);
+      await permission.promise;
+    });
+    await waitFor(() => expect(result.current.phase).toBe("idle"));
+    await waitFor(() => expect(h.capture.stopped).toBeGreaterThanOrEqual(2));
+    expect(FakeVad.last).toBeNull();
+    expect(h.setSessionType).toHaveBeenLastCalledWith("playback");
+  });
+
   it.each(["stop", "interrupt", "unmount"] as const)(
     "descarta a transcrição que termina depois de %s",
     async (action) => {

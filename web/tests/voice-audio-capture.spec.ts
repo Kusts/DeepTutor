@@ -30,7 +30,11 @@ function fakeTrack() {
   };
 }
 
-function fakeContext({ sampleRate = 48000, failWorklet = false } = {}) {
+function fakeContext({
+  sampleRate = 48000,
+  failWorklet = false,
+  beforeResume,
+}: { sampleRate?: number; failWorklet?: boolean; beforeResume?: () => Promise<void> } = {}) {
   const calls: string[] = [];
   const listeners: Record<string, () => void> = {};
   const ctx = {
@@ -42,7 +46,7 @@ function fakeContext({ sampleRate = 48000, failWorklet = false } = {}) {
     audioWorklet: {
       addModule: async () => { calls.push('addModule'); if (failWorklet) throw new Error('wasm'); },
     },
-    resume() { calls.push('resume'); this.state = 'running'; return Promise.resolve(); },
+    resume() { calls.push('resume'); this.state = 'running'; return beforeResume?.() ?? Promise.resolve(); },
     addEventListener(type: string, fn: () => void) { listeners[type] = fn; },
     removeEventListener(type: string) { delete listeners[type]; },
     createMediaStreamSource() {
@@ -96,6 +100,7 @@ function harness(opts: {
   sampleRate?: number;
   failWorklet?: boolean;
   noWorkletCtor?: boolean;
+  beforeResume?: () => Promise<void>;
   beforeMediaReturn?: () => Promise<void>;
 } = {}) {
   const ctx = fakeContext(opts);
@@ -134,6 +139,25 @@ describe('captura de microfone', () => {
     expect(track.readyState).toBe('ended');
     expect(capture.active).toBe(false);
     expect(capture.stream).toBeNull();
+  });
+
+  it('encerra a faixa imediatamente se stop ocorrer enquanto resume está pendente', async () => {
+    let retomar!: () => void;
+    const aguardandoResume = new Promise<void>((resolve) => { retomar = resolve; });
+    const { capture, track } = harness({ beforeResume: () => aguardandoResume });
+    const pending = capture.start();
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(capture.stream).not.toBeNull();
+
+    capture.stop();
+    expect(track.readyState).toBe('ended');
+    retomar();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(capture.stream).toBeNull();
+    expect(capture.active).toBe(false);
   });
 
   it('nasce no gesto: contexto antes do getUserMedia, constraints e grafo até destination', async () => {

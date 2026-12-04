@@ -328,6 +328,9 @@ export class AudioCapture {
         for (const track of stream?.getTracks?.() ?? []) track.stop();
         throw new Error('Microfone não entregou faixas de áudio');
       }
+      // Expose the acquired stream before awaiting AudioContext.resume(): stop()
+      // must be able to release its tracks even while that promise is pending.
+      this.stream = stream;
       if (this._resumePromise) {
         try { await this._resumePromise; } catch (error) { this.#issue('resume', error); }
         this._resumePromise = null;
@@ -337,7 +340,6 @@ export class AudioCapture {
         ensureCurrent();
       }
 
-      this.stream = stream;
       const track = stream.getAudioTracks()[0];
       this.track = track;
       if (track.muted) this.#issue('track_muted');
