@@ -476,8 +476,8 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
       outputRef.current = output;
       await output.unlock();
       if (!isCurrent()) {
-        output.stop();
-        if (outputRef.current === output) outputRef.current = null;
+        // stop()/unmount already released this attempt. Do not touch refs or
+        // resources here: a newer generation may reuse the same instance.
         return;
       }
       bus?.emit("audio-state", { state: output.state, unlocked: output.unlocked });
@@ -499,10 +499,8 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
 
       const analyser = await captureInstance.start();
       if (!isCurrent()) {
-        captureInstance.stop();
-        output.stop();
-        if (captureRef.current === captureInstance) captureRef.current = null;
-        if (outputRef.current === output) outputRef.current = null;
+        // The invalidating stop already cleaned this attempt. A retry may own
+        // these exact objects now, so stale completion must be read-only.
         return;
       }
       const vadOptions: EnergyVadOptions = {
@@ -552,20 +550,25 @@ export function useVoiceSession(deps: VoiceSessionDeps = {}): VoiceSession {
       startedRef.current = true;
       setVoicePhase("listening");
     } catch (error) {
-      vad?.stop();
-      capture?.stop();
-      output?.stop();
-      if (vadRef.current === vad) vadRef.current = null;
-      if (captureRef.current === capture) captureRef.current = null;
-      if (outputRef.current === output) outputRef.current = null;
-      if (isCurrent()) {
-        session("playback");
-        bump("erros");
-        bus?.emit("audio-bloqueado", {
-          reason: error instanceof Error ? error.name : "Error",
-        });
-        setVoicePhase("error");
+      if (!isCurrent()) return;
+      if (vadRef.current === vad) {
+        vadRef.current = null;
+        vad?.stop();
       }
+      if (captureRef.current === capture) {
+        captureRef.current = null;
+        capture?.stop();
+      }
+      if (outputRef.current === output) {
+        outputRef.current = null;
+        output?.stop();
+      }
+      session("playback");
+      bump("erros");
+      bus?.emit("audio-bloqueado", {
+        reason: error instanceof Error ? error.name : "Error",
+      });
+      setVoicePhase("error");
     } finally {
       if (generation === startGenerationRef.current) {
         startInFlightRef.current = false;

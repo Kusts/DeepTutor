@@ -333,7 +333,7 @@ describe("useVoiceSession", () => {
       await pendingStart;
     });
     expect(FakeVad.last).toBeNull();
-    expect(h.capture.stopped).toBeGreaterThanOrEqual(2);
+    expect(h.capture.stopped).toBe(1);
     expect(h.setSessionType).toHaveBeenLastCalledWith("playback");
     expect(result.current.phase).toBe("idle");
   });
@@ -361,7 +361,7 @@ describe("useVoiceSession", () => {
       await pendingStart;
     });
     await waitFor(() => expect(result.current.phase).toBe("interrupted"));
-    expect(h.capture.stopped).toBeGreaterThanOrEqual(2);
+    expect(h.capture.stopped).toBe(1);
     expect(FakeVad.last).toBeNull();
     expect(h.setSessionType).toHaveBeenLastCalledWith("playback");
   });
@@ -385,7 +385,7 @@ describe("useVoiceSession", () => {
       await permission.promise;
     });
     await waitFor(() => expect(result.current.phase).toBe("idle"));
-    await waitFor(() => expect(h.capture.stopped).toBeGreaterThanOrEqual(2));
+    expect(h.capture.stopped).toBe(1);
     expect(FakeVad.last).toBeNull();
     expect(h.setSessionType).toHaveBeenLastCalledWith("playback");
   });
@@ -443,6 +443,63 @@ describe("useVoiceSession", () => {
       });
       expect(FakeVad.last?.started).toBe(1);
       expect(result.current.phase).toBe("listening");
+    },
+  );
+
+  it.each([
+    { action: "stop" as const, oldCompletion: "resolve" as const },
+    { action: "interrupt" as const, oldCompletion: "reject" as const },
+  ])(
+    "does not let stale $oldCompletion from $action cancel a reused capture instance",
+    async ({ action, oldCompletion }) => {
+      const h = makeHarness();
+      const firstPermission = deferred<Awaited<ReturnType<FakeCapture["start"]>>>();
+      const secondPermission = deferred<Awaited<ReturnType<FakeCapture["start"]>>>();
+      h.capture.start = vi.fn()
+        .mockImplementationOnce(() => firstPermission.promise)
+        .mockImplementationOnce(() => secondPermission.promise);
+      const { result } = renderHook(() => useVoiceSession(h.deps));
+      let firstStart!: Promise<void>;
+      let secondStart!: Promise<void>;
+
+      act(() => {
+        firstStart = result.current.start();
+      });
+      await waitFor(() => expect(h.capture.start).toHaveBeenCalledTimes(1));
+      if (action === "stop") act(() => result.current.stop());
+      else act(() => result.current.interrupt());
+      expect(h.capture.stopped).toBe(1);
+      expect(h.output.stopped).toBe(1);
+
+      act(() => {
+        secondStart = result.current.start();
+      });
+      await waitFor(() => expect(h.capture.start).toHaveBeenCalledTimes(2));
+
+      await act(async () => {
+        if (oldCompletion === "resolve") {
+          firstPermission.resolve(h.capture.analyser);
+        } else {
+          firstPermission.reject(new Error("cancelled old permission"));
+        }
+        await firstStart;
+      });
+      expect(h.capture.stopped).toBe(1);
+      expect(h.output.stopped).toBe(1);
+      expect(h.setSessionType).toHaveBeenLastCalledWith("play-and-record");
+
+      await act(async () => {
+        secondPermission.resolve(h.capture.analyser);
+        await secondStart;
+      });
+      expect(h.capture.stopped).toBe(1);
+      expect(h.output.stopped).toBe(1);
+      expect(FakeVad.last?.started).toBe(1);
+      expect(result.current.phase).toBe("listening");
+
+      act(() => result.current.stop());
+      expect(h.capture.stopped).toBe(2);
+      expect(h.output.stopped).toBe(2);
     },
   );
 

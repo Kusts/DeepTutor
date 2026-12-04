@@ -34,7 +34,13 @@ function fakeContext({
   sampleRate = 48000,
   failWorklet = false,
   beforeResume,
-}: { sampleRate?: number; failWorklet?: boolean; beforeResume?: () => Promise<void> } = {}) {
+  beforeAddModule,
+}: {
+  sampleRate?: number;
+  failWorklet?: boolean;
+  beforeResume?: () => Promise<void>;
+  beforeAddModule?: () => Promise<void>;
+} = {}) {
   const calls: string[] = [];
   const listeners: Record<string, () => void> = {};
   const ctx = {
@@ -44,7 +50,11 @@ function fakeContext({
     calls,
     listeners,
     audioWorklet: {
-      addModule: async () => { calls.push('addModule'); if (failWorklet) throw new Error('wasm'); },
+      addModule: async () => {
+        calls.push('addModule');
+        await beforeAddModule?.();
+        if (failWorklet) throw new Error('wasm');
+      },
     },
     resume() { calls.push('resume'); this.state = 'running'; return beforeResume?.() ?? Promise.resolve(); },
     addEventListener(type: string, fn: () => void) { listeners[type] = fn; },
@@ -240,6 +250,55 @@ describe('captura de microfone', () => {
     expect(capture.stream).toBe(streamNova);
     expect(trackNova.readyState).toBe('live');
     expect(trackAntiga.readyState).toBe('ended');
+    capture.stop();
+  });
+
+  it('ignora addModule antigo quando a mesma captura já iniciou outra tentativa', async () => {
+    let liberarModuleAntigo!: () => void;
+    const moduleAntigo = new Promise<void>((resolve) => { liberarModuleAntigo = resolve; });
+    let moduleIndex = 0;
+    const ctx = fakeContext({
+      beforeAddModule: () => moduleIndex++ === 0 ? moduleAntigo : Promise.resolve(),
+    });
+    const trackAntiga = fakeTrack();
+    const trackNova = fakeTrack();
+    const streamAntiga = {
+      getTracks: () => [trackAntiga],
+      getAudioTracks: () => [trackAntiga],
+    } as unknown as MediaStream;
+    const streamNova = {
+      getTracks: () => [trackNova],
+      getAudioTracks: () => [trackNova],
+    } as unknown as MediaStream;
+    let mediaIndex = 0;
+    const capture = new AudioCapture({
+      context: ctx as unknown as CaptureContext,
+      getMedia: () => Promise.resolve([streamAntiga, streamNova][mediaIndex++]!),
+      AudioWorkletNodeCtor: FakeWorkletNode as unknown as NonNullable<ConstructorParameters<typeof AudioCapture>[0]>['AudioWorkletNodeCtor'],
+      createWorkletUrl: () => `blob:module-retry-${moduleIndex}`,
+    });
+
+    const tentativaAntiga = capture.start();
+    for (let index = 0; index < 6 && !ctx.calls.includes('addModule'); index += 1) {
+      await Promise.resolve();
+    }
+    expect(ctx.calls).toContain('addModule');
+    capture.stop();
+
+    const tentativaNova = capture.start();
+    const analyser = await tentativaNova;
+    const nodeNovo = capture.node;
+    expect(nodeNovo).not.toBeNull();
+    expect(capture.active).toBe(true);
+    expect(capture.stream).toBe(streamNova);
+
+    liberarModuleAntigo();
+    await expect(tentativaAntiga).rejects.toMatchObject({ name: 'AbortError' });
+    expect(capture.node).toBe(nodeNovo);
+    expect(capture.analyser).toBe(analyser);
+    expect(capture.active).toBe(true);
+    expect(capture.stream).toBe(streamNova);
+    expect(trackNova.readyState).toBe('live');
     capture.stop();
   });
 

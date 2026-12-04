@@ -367,7 +367,7 @@ export class AudioCapture {
       this.silentGain = ctx.createGain();
       this.silentGain.gain.value = 0;
 
-      await this.#attachProcessor();
+      await this.#attachProcessor(ctx, generation);
       ensureCurrent();
       this.source.connect(this.analyser);
       this.analyser.connect(this.node as CaptureProcessor);
@@ -385,8 +385,20 @@ export class AudioCapture {
     }
   }
 
-  async #attachProcessor(): Promise<void> {
-    const ctx = this.context as CaptureContext;
+  async #attachProcessor(ctx: CaptureContext, generation: number): Promise<void> {
+    let workletUrl: string | null = null;
+    let createdNode: CaptureProcessor | null = null;
+    const ensureCurrent = () => {
+      if (generation === this._startGeneration) return;
+      const error = new Error('Captura de microfone cancelada');
+      error.name = 'AbortError';
+      throw error;
+    };
+    const releaseWorkletUrl = () => {
+      if (workletUrl && !this.createWorkletUrl) globalThis.URL?.revokeObjectURL(workletUrl);
+      workletUrl = null;
+    };
+
     // AudioWorklet é preferencial: roda na thread de áudio e não sofre
     // engasgos da UI. Blob URL gerada localmente (sem CDN e sem arquivo extra).
     try {
@@ -396,28 +408,44 @@ export class AudioCapture {
       const blob = typeof Blob === 'function'
         ? new Blob([WORKLET_SOURCE], { type: 'text/javascript' }) : null;
       if (!blob || !globalThis.URL?.createObjectURL) throw new Error('Blob URL indisponível');
-      this.workletUrl = this.createWorkletUrl
+      workletUrl = this.createWorkletUrl
         ? this.createWorkletUrl(WORKLET_SOURCE) : globalThis.URL.createObjectURL(blob);
-      await ctx.audioWorklet.addModule(this.workletUrl);
-      this.node = new this.AudioWorkletNodeCtor(ctx, 'tutor-capture', {
+      await ctx.audioWorklet.addModule(workletUrl);
+      ensureCurrent();
+      createdNode = new this.AudioWorkletNodeCtor(ctx, 'tutor-capture', {
         numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
         processorOptions: { chunkSize: 2048 },
       });
       const handler: WorkletMessageHandler = ({ data }) => {
         if (data instanceof Float32Array) this.#acceptFrames(data);
       };
-      if (this.node.port) this.node.port.onmessage = handler;
+      if (createdNode.port) createdNode.port.onmessage = handler;
+      this.workletUrl = workletUrl;
+      this.node = createdNode;
       this.nodeKind = 'audioworklet';
+      createdNode = null;
+      workletUrl = null;
       return;
     } catch (error) {
+      try { createdNode?.disconnect(); } catch { /* nó ainda não estava conectado */ }
+      if (generation !== this._startGeneration) {
+        releaseWorkletUrl();
+        const cancelled = new Error('Captura de microfone cancelada');
+        cancelled.name = 'AbortError';
+        throw cancelled;
+      }
+      releaseWorkletUrl();
       this.#issue('audioworklet_fallback', error);
     }
+    ensureCurrent();
     // Fallback legado: ScriptProcessor ligado ao destino silencioso.
     if (typeof ctx.createScriptProcessor !== 'function') throw new Error('Nó de captura indisponível');
-    this.node = ctx.createScriptProcessor(4096, 1, 1);
-    this.node.onaudioprocess = (event) => {
+    createdNode = ctx.createScriptProcessor(4096, 1, 1);
+    createdNode.onaudioprocess = (event) => {
       this.#acceptFrames(new Float32Array(event.inputBuffer.getChannelData(0)));
     };
+    ensureCurrent();
+    this.node = createdNode;
     this.nodeKind = 'scriptprocessor';
   }
 
