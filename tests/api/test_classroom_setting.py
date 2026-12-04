@@ -120,7 +120,11 @@ async def test_classroom_preference_stays_account_scoped_with_workspace_active(
         private_workspace_settings = (
             content_root / ".deeptutor" / "data" / "user" / "settings" / "interface.json"
         )
+        expected_account_settings_file = (
+            user_root / "user" / "settings" / "interface.json"
+        )
         assert result == {"classroom_enabled": True}
+        assert account_settings_file == expected_account_settings_file
         assert (
             json.loads(account_settings_file.read_text(encoding="utf-8"))["classroom_enabled"]
             is True
