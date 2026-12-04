@@ -30,7 +30,7 @@ const fixture = vi.hoisted(() => ({
     state: null as unknown as ChatState,
     setTools: vi.fn(),
     setCapability: vi.fn(),
-    configureSession: vi.fn(),
+    configureSession: vi.fn((configuration?: { workspaceId?: string | null }) => undefined),
     setKBs: vi.fn(),
     initializeKBs: vi.fn(),
     setLLMSelection: vi.fn(),
@@ -96,7 +96,10 @@ vi.mock('@/features/chat/ChatStateAdapter', () => ({
 
 vi.mock('@/features/chat/controllers/useChatRouteSession', () => ({
   useChatRouteSession: () => ({
-    sessionId: fixture.routeSessionId,
+    sessionId:
+      fixture.routeSessionId ??
+      window.location.pathname.match(/^\/(?:classroom|chat)\/([^/]+)/)?.[1] ??
+      null,
     router: fixture.router,
   }),
 }))
@@ -713,7 +716,11 @@ describe('ChatWorkspace smoke', () => {
     const previousUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`
     window.history.replaceState({}, '', '/classroom?dt_workspace=ws-source')
     const view = render(<ChatCore routeBase="/classroom" />)
-    const unregisterNavigator = registerWorkspaceNavigator(path => fixture.router.push(path))
+    const navigateFromWorkspaceSwitch = (path: string) => {
+      fixture.router.push(path)
+      window.history.pushState({}, '', path)
+    }
+    const unregisterNavigator = registerWorkspaceNavigator(navigateFromWorkspaceSwitch)
     try {
       applyState({ sessionId: 'moved-session', sessionKey: 'moved-session', workspaceId: 'ws-source' })
       fixture.workspaces = [{
@@ -737,6 +744,12 @@ describe('ChatWorkspace smoke', () => {
         preferences: { workspace_id: 'ws-destination' },
       }
       vi.mocked(updateSessionOrganization).mockResolvedValueOnce(movedRow)
+      fixture.adapter.configureSession.mockImplementationOnce(configuration => {
+        fixture.adapter.state = {
+          ...fixture.adapter.state,
+          workspaceId: configuration?.workspaceId ?? null,
+        }
+      })
       view.rerender(<ChatCore routeBase="/classroom" />)
       await waitFor(() => expect(screen.getByRole('button', { name: 'Conversation actions' })).toBeEnabled())
       fireEvent.click(screen.getByRole('button', { name: 'Conversation actions' }))
@@ -746,6 +759,19 @@ describe('ChatWorkspace smoke', () => {
           '/classroom/moved-session?dt_workspace=ws-destination',
         ),
       )
+      await waitFor(() =>
+        expect(window.location.pathname + window.location.search).toBe(
+          '/classroom/moved-session?dt_workspace=ws-destination',
+        ),
+      )
+
+      // Re-render as the route hook does after Next completes navigation.
+      // The route id and active content workspace must still identify the
+      // moved conversation at the destination.
+      view.rerender(<ChatCore routeBase="/classroom" />)
+      expect(fixture.adapter.state.sessionId).toBe('moved-session')
+      expect(fixture.adapter.state.workspaceId).toBe('ws-destination')
+      expect(fixture.setActiveSessionId).toHaveBeenLastCalledWith('moved-session')
     } finally {
       view.unmount()
       unregisterNavigator()

@@ -160,6 +160,89 @@ describe('captura de microfone', () => {
     expect(capture.active).toBe(false);
   });
 
+  it('permite retry na mesma captura e ignora a conclusão do resume antigo', async () => {
+    let liberarResumeAntigo!: () => void;
+    const resumeAntigo = new Promise<void>((resolve) => { liberarResumeAntigo = resolve; });
+    const ctx = fakeContext({ beforeResume: () => resumeAntigo });
+    const trackAntiga = fakeTrack();
+    const trackNova = fakeTrack();
+    const streamAntiga = {
+      getTracks: () => [trackAntiga],
+      getAudioTracks: () => [trackAntiga],
+    };
+    const streamNova = {
+      getTracks: () => [trackNova],
+      getAudioTracks: () => [trackNova],
+    };
+    const streams = [streamAntiga, streamNova];
+    let mediaIndex = 0;
+    const capture = new AudioCapture({
+      context: ctx as unknown as CaptureContext,
+      getMedia: async () => streams[mediaIndex++] as unknown as MediaStream,
+      AudioWorkletNodeCtor: FakeWorkletNode as unknown as NonNullable<ConstructorParameters<typeof AudioCapture>[0]>['AudioWorkletNodeCtor'],
+      createWorkletUrl: () => 'blob:retry-worklet',
+    });
+
+    const tentativaAntiga = capture.start();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(capture.stream).toBe(streamAntiga);
+
+    capture.stop();
+    expect(trackAntiga.readyState).toBe('ended');
+
+    const tentativaNova = capture.start();
+    const analyser = await tentativaNova;
+    expect(capture.active).toBe(true);
+    expect(capture.stream).toBe(streamNova);
+    expect(trackNova.readyState).toBe('live');
+
+    liberarResumeAntigo();
+    await expect(tentativaAntiga).rejects.toMatchObject({ name: 'AbortError' });
+    expect(capture.active).toBe(true);
+    expect(capture.analyser).toBe(analyser);
+    expect(capture.stream).toBe(streamNova);
+    expect(trackNova.readyState).toBe('live');
+    capture.stop();
+  });
+
+  it('permite retry na mesma captura enquanto a permissão antiga está pendente', async () => {
+    let concederPermissaoAntiga!: (stream: MediaStream) => void;
+    const permissaoAntiga = new Promise<MediaStream>((resolve) => { concederPermissaoAntiga = resolve; });
+    const ctx = fakeContext();
+    const trackAntiga = fakeTrack();
+    const trackNova = fakeTrack();
+    const streamAntiga = {
+      getTracks: () => [trackAntiga],
+      getAudioTracks: () => [trackAntiga],
+    } as unknown as MediaStream;
+    const streamNova = {
+      getTracks: () => [trackNova],
+      getAudioTracks: () => [trackNova],
+    } as unknown as MediaStream;
+    let mediaIndex = 0;
+    const capture = new AudioCapture({
+      context: ctx as unknown as CaptureContext,
+      getMedia: () => mediaIndex++ === 0 ? permissaoAntiga : Promise.resolve(streamNova),
+      AudioWorkletNodeCtor: FakeWorkletNode as unknown as NonNullable<ConstructorParameters<typeof AudioCapture>[0]>['AudioWorkletNodeCtor'],
+      createWorkletUrl: () => 'blob:permission-retry-worklet',
+    });
+
+    const tentativaAntiga = capture.start();
+    capture.stop();
+    const tentativaNova = capture.start();
+    const analyser = await tentativaNova;
+
+    concederPermissaoAntiga(streamAntiga);
+    await expect(tentativaAntiga).rejects.toMatchObject({ name: 'AbortError' });
+    expect(capture.active).toBe(true);
+    expect(capture.analyser).toBe(analyser);
+    expect(capture.stream).toBe(streamNova);
+    expect(trackNova.readyState).toBe('live');
+    expect(trackAntiga.readyState).toBe('ended');
+    capture.stop();
+  });
+
   it('nasce no gesto: contexto antes do getUserMedia, constraints e grafo até destination', async () => {
     const { capture, ctx, ordem } = harness();
     const analyser = await capture.start();

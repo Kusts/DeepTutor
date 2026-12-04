@@ -332,8 +332,14 @@ export class AudioCapture {
       // must be able to release its tracks even while that promise is pending.
       this.stream = stream;
       if (this._resumePromise) {
-        try { await this._resumePromise; } catch (error) { this.#issue('resume', error); }
-        this._resumePromise = null;
+        const resumePromise = this._resumePromise;
+        try {
+          await resumePromise;
+        } catch (error) {
+          if (generation === this._startGeneration) this.#issue('resume', error);
+        } finally {
+          if (this._resumePromise === resumePromise) this._resumePromise = null;
+        }
       }
       if (generation !== this._startGeneration) {
         for (const track of stream.getTracks()) track.stop();
@@ -372,7 +378,9 @@ export class AudioCapture {
       this.recordingSince = this.now();
       return this.analyser;
     } catch (error) {
-      this.stop();
+      // A stopped attempt may settle after a newer start has taken ownership
+      // of this instance. Its cleanup must not stop the newer attempt.
+      if (generation === this._startGeneration) this.stop();
       throw error;
     }
   }
@@ -507,6 +515,9 @@ export class AudioCapture {
 
   stop(): void {
     this._startGeneration += 1;
+    // Let a caller retry this instance immediately. The old promise keeps its
+    // own result, and its identity-checked finally cannot clear a newer start.
+    this._startPromise = null;
     if (this.node) {
       this.node.port?.postMessage?.({ type: 'stop' });
       try { this.node.disconnect(); } catch { /* já desconectado */ }
