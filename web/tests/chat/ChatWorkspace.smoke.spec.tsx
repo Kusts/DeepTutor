@@ -1,11 +1,14 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { updateRecoveryPrincipal } from '@/lib/recovery-principal'
 import { initI18n } from '@/i18n/init'
 import type { ChatState, MessageItem } from '@/features/chat/ChatStateAdapter'
 import type { StreamEvent } from '@/features/chat/model/protocol'
-import { updateSessionOrganization } from '@/lib/session-api'
+import { updateSessionOrganization, type SessionDetail } from '@/lib/session-api'
 import type { SessionSummary } from '@/lib/session-api'
+import type { ChatWorkspaceRegistration } from '@/lib/workspaces-api'
+import { registerWorkspaceNavigator } from '@/lib/workspace-scope'
 
 initI18n('en')
 
@@ -27,13 +30,14 @@ const fixture = vi.hoisted(() => ({
     state: null as unknown as ChatState,
     setTools: vi.fn(),
     setCapability: vi.fn(),
-    configureSession: vi.fn(),
+    configureSession: vi.fn((configuration?: { workspaceId?: string | null }) => undefined),
     setKBs: vi.fn(),
     initializeKBs: vi.fn(),
     setLLMSelection: vi.fn(),
     setPersonaSelection: vi.fn(),
     setAnswerBy: vi.fn(),
     setResourceSelection: vi.fn(),
+    setCreateTarget: vi.fn(),
     setReplyLanguageOverride: vi.fn(() => Promise.resolve()),
     sendMessage: vi.fn(),
     queueMessage: vi.fn(),
@@ -58,6 +62,7 @@ const fixture = vi.hoisted(() => ({
   routeSessionId: null as string | null,
   listKnowledgeBases: vi.fn(async (): Promise<Array<Record<string, unknown>>> => []),
   composerProps: null as Record<string, unknown> | null,
+  workspaces: [] as ChatWorkspaceRegistration[],
   listProps: null as {
     messages: MessageItem[]
     isStreaming: boolean
@@ -67,6 +72,9 @@ const fixture = vi.hoisted(() => ({
   } | null,
   setActiveSessionId: vi.fn(),
   router: { push: vi.fn(), replace: vi.fn() },
+  extraCapabilities: [] as Array<Record<string, unknown>>,
+  /** Called with the viewer panel's props on every render. */
+  viewerRender: vi.fn((_props: { open?: boolean; configSection?: unknown }) => {}),
   viewer: {
     openFileTab: vi.fn(),
     openWebTab: vi.fn(),
@@ -88,7 +96,10 @@ vi.mock('@/features/chat/ChatStateAdapter', () => ({
 
 vi.mock('@/features/chat/controllers/useChatRouteSession', () => ({
   useChatRouteSession: () => ({
-    sessionId: fixture.routeSessionId,
+    sessionId:
+      fixture.routeSessionId ??
+      window.location.pathname.match(/^\/(?:classroom|chat)\/([^/]+)/)?.[1] ??
+      null,
     router: fixture.router,
   }),
 }))
@@ -112,7 +123,11 @@ vi.mock('next/dynamic', () => ({
 vi.mock('@/components/chat/home/LazySessionViewerPanel', async () => {
   const { forwardRef, useImperativeHandle } = await import('react')
   return {
-    default: forwardRef(function StubViewer(_props: unknown, ref) {
+    default: forwardRef(function StubViewer(
+      props: { open?: boolean; configSection?: unknown },
+      ref
+    ) {
+      fixture.viewerRender(props)
       useImperativeHandle(ref, () => fixture.viewer as never, [])
       return null
     }),
@@ -129,6 +144,7 @@ vi.mock('@/features/capabilities/useCapabilityCatalog', () => ({
         allowedTools: ['web_search', 'reason'],
         defaultTools: [],
       },
+      ...fixture.extraCapabilities,
     ],
     visibleCapabilities: [{ value: '', label: 'Chat', description: '', allowedTools: [] }],
     isLoading: false,
@@ -143,7 +159,7 @@ vi.mock('@/context/AppShellContext', () => ({
 }))
 
 vi.mock('@/hooks/useChatWorkspaces', () => ({
-  useChatWorkspaces: () => ({ workspaces: [], error: '' }),
+  useChatWorkspaces: () => ({ workspaces: fixture.workspaces, error: '' }),
 }))
 
 vi.mock('@/hooks/useWorkspaceBinding', () => ({
@@ -181,6 +197,8 @@ vi.mock('@/lib/session-api', () => ({
     title: '',
     preferences: {},
   })),
+  sessionWorkspaceId: (session?: SessionSummary) =>
+    session?.content_workspace_id ?? session?.preferences?.workspace_id ?? '',
   deleteSession: vi.fn(async () => undefined),
   listSessionThreads: vi.fn(async () => []),
 }))
@@ -334,8 +352,40 @@ describe('ChatWorkspace smoke', () => {
     fixture.routeSessionId = null
     fixture.listKnowledgeBases.mockResolvedValue([])
     fixture.composerProps = null
+    fixture.workspaces = []
     fixture.listProps = null
+    fixture.extraCapabilities = []
     fixture.adapter.state = emptyChatState()
+    window.localStorage.clear()
+  })
+
+  it('remembers a consult partner on reopening only its own conversation, including deselection', async () => {
+    updateRecoveryPrincipal({ enabled: false, authenticated: false })
+    try {
+      applyState({ sessionId: 'partner-chat', sessionKey: 'partner-chat' })
+      const first = renderWorkspace()
+      await act(async () => {})
+      act(() => (fixture.composerProps!.onSelectPartner as (id: string | null) => void)('tutor-a'))
+      first.unmount()
+
+      const reopened = renderWorkspace()
+      await act(async () => {})
+      expect(fixture.composerProps!.selectedPartner).toBe('tutor-a')
+      applyState({ sessionId: 'another-chat', sessionKey: 'another-chat' })
+      reopened.rerender(<ChatWorkspace />)
+      expect(fixture.composerProps!.selectedPartner).toBeNull()
+      applyState({ sessionId: 'partner-chat', sessionKey: 'partner-chat' })
+      reopened.rerender(<ChatWorkspace />)
+      expect(fixture.composerProps!.selectedPartner).toBe('tutor-a')
+      act(() => (fixture.composerProps!.onSelectPartner as (id: string | null) => void)(null))
+      reopened.unmount()
+      const cleared = renderWorkspace()
+      await act(async () => {})
+      expect(fixture.composerProps!.selectedPartner).toBeNull()
+      cleared.unmount()
+    } finally {
+      updateRecoveryPrincipal(null)
+    }
   })
 
   it('initializes an untouched draft from its only ready default KB', async () => {
@@ -659,6 +709,250 @@ describe('ChatWorkspace smoke', () => {
     expect(urls.some((url) => url.startsWith('/classroom'))).toBe(true)
     expect(urls.some((url) => /(^|\/)chat(\/|\?|$)/.test(url))).toBe(false)
     expect(document.body.innerHTML).not.toMatch(/href="\/chat([/?"]|$)/)
+    view.unmount()
+  })
+
+  it('keeps moved chats under the Classroom route base', async () => {
+    const previousUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`
+    window.history.replaceState({}, '', '/classroom?dt_workspace=ws-source')
+    const view = render(<ChatCore routeBase="/classroom" />)
+    const navigateFromWorkspaceSwitch = (path: string) => {
+      fixture.router.push(path)
+      window.history.pushState({}, '', path)
+    }
+    const unregisterNavigator = registerWorkspaceNavigator(navigateFromWorkspaceSwitch)
+    try {
+      applyState({ sessionId: 'moved-session', sessionKey: 'moved-session', workspaceId: 'ws-source' })
+      fixture.workspaces = [{
+        workspace_id: 'ws-destination',
+        kind: 'workspace',
+        follows_root: true,
+        display_name: 'Destination',
+        path: '/materials/destination',
+        archived: false,
+        status: 'ready',
+        error: '',
+        created_at: '',
+      }]
+      const movedRow: SessionDetail = {
+        id: 'moved-session',
+        session_id: 'moved-session',
+        title: 'Moved session',
+        created_at: 1,
+        updated_at: 1,
+        messages: [],
+        preferences: { workspace_id: 'ws-destination' },
+      }
+      vi.mocked(updateSessionOrganization).mockResolvedValueOnce(movedRow)
+      fixture.adapter.configureSession.mockImplementationOnce(configuration => {
+        fixture.adapter.state = {
+          ...fixture.adapter.state,
+          workspaceId: configuration?.workspaceId ?? null,
+        }
+      })
+      view.rerender(<ChatCore routeBase="/classroom" />)
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Conversation actions' })).toBeEnabled())
+      fireEvent.click(screen.getByRole('button', { name: 'Conversation actions' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Destination' }))
+      await waitFor(() =>
+        expect(fixture.router.push).toHaveBeenCalledWith(
+          '/classroom/moved-session?dt_workspace=ws-destination',
+        ),
+      )
+      await waitFor(() =>
+        expect(window.location.pathname + window.location.search).toBe(
+          '/classroom/moved-session?dt_workspace=ws-destination',
+        ),
+      )
+
+      // Re-render as the route hook does after Next completes navigation.
+      // The route id and active content workspace must still identify the
+      // moved conversation at the destination.
+      view.rerender(<ChatCore routeBase="/classroom" />)
+      expect(fixture.adapter.state.sessionId).toBe('moved-session')
+      expect(fixture.adapter.state.workspaceId).toBe('ws-destination')
+      expect(fixture.setActiveSessionId).toHaveBeenLastCalledWith('moved-session')
+    } finally {
+      view.unmount()
+      unregisterNavigator()
+      window.history.replaceState({}, '', previousUrl || '/')
+    }
+  })
+
+  it('keeps moved reading sessions on their specialized route', async () => {
+    const previousUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`
+    window.history.replaceState({}, '', '/classroom?dt_workspace=ws-source')
+    const view = render(<ChatCore routeBase="/classroom" />)
+    const unregisterNavigator = registerWorkspaceNavigator(path => fixture.router.push(path))
+    try {
+      applyState({ sessionId: 'moved-session', sessionKey: 'moved-session', workspaceId: 'ws-source' })
+      fixture.workspaces = [{
+        workspace_id: 'ws-destination',
+        kind: 'workspace',
+        follows_root: true,
+        display_name: 'Destination',
+        path: '/materials/destination',
+        archived: false,
+        status: 'ready',
+        error: '',
+        created_at: '',
+      }]
+      const movedRow: SessionDetail = {
+        id: 'moved-session',
+        session_id: 'moved-session',
+        title: 'Moved reading session',
+        created_at: 1,
+        updated_at: 1,
+        messages: [],
+        preferences: {
+          workspace_id: 'ws-destination',
+          workspace_mode: 'immersive_reading',
+          reading_workspace_id: 'rw_42',
+        },
+      }
+      vi.mocked(updateSessionOrganization).mockResolvedValueOnce(movedRow)
+      view.rerender(<ChatCore routeBase="/classroom" />)
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Conversation actions' })).toBeEnabled())
+      fireEvent.click(screen.getByRole('button', { name: 'Conversation actions' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Destination' }))
+      await waitFor(() =>
+        expect(fixture.router.push).toHaveBeenCalledWith(
+          '/learning/reading/rw_42/sessions/moved-session?dt_workspace=ws-destination',
+        ),
+      )
+    } finally {
+      view.unmount()
+      unregisterNavigator()
+      window.history.replaceState({}, '', previousUrl || '/')
+    }
+  })
+})
+
+describe('ChatWorkspace quiz settings sheet', () => {
+  const quizCapability = {
+    value: 'deep_question',
+    label: 'Quiz',
+    description: '',
+    allowedTools: [],
+    defaultTools: [],
+  }
+  const storedQuizTurn: MessageItem[] = [
+    {
+      id: 1,
+      role: 'user',
+      content: 'Practice exam',
+      capability: 'deep_question',
+    } as MessageItem,
+    {
+      id: 2,
+      role: 'assistant',
+      content: 'Quiz ready',
+      capability: 'deep_question',
+      events: [],
+    } as MessageItem,
+  ]
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.localStorage.clear()
+    fixture.listKnowledgeBases.mockResolvedValue([])
+    fixture.composerProps = null
+    fixture.listProps = null
+    fixture.extraCapabilities = [quizCapability]
+    fixture.adapter.state = emptyChatState()
+  })
+
+  /** Mount on /chat/<id> and deliver the stored quiz session the way
+   *  LOAD_SESSION does: the capability arrives with the hydrated session. */
+  function openStoredQuizSession(sessionId: string) {
+    fixture.routeSessionId = sessionId
+    const view = renderWorkspace()
+    act(() => {
+      applyState({
+        sessionKey: sessionId,
+        sessionId,
+        activeCapability: 'deep_question',
+        messages: storedQuizTurn,
+      })
+      view.rerender(<ChatWorkspace />)
+    })
+    return view
+  }
+
+  function viewerProps() {
+    return fixture.viewerRender.mock.lastCall?.[0]
+  }
+
+  function configuredQuizMode(): string | undefined {
+    const card = viewerProps()?.configSection as
+      | { props: { children: { props: { value: { mode: string } } } } }
+      | null
+      | undefined
+    return card?.props.children.props.value.mode
+  }
+
+  it('does not open the settings sheet when a stored quiz session loads', async () => {
+    const view = openStoredQuizSession('quiz-1')
+    await waitFor(() => expect(fixture.listProps?.messages).toHaveLength(2))
+    expect(fixture.viewer.focusActivityHome).not.toHaveBeenCalled()
+    expect(viewerProps()?.open).toBe(false)
+    expect(window.localStorage.getItem('dt:chat:viewer-panel')).not.toBe('1')
+    view.unmount()
+  })
+
+  it('keeps the restored quiz settings of a reloaded session', async () => {
+    window.localStorage.setItem(
+      'dt:chat:capability-config:quiz-2',
+      JSON.stringify({
+        quizConfig: {
+          mode: 'mimic',
+          topic: '',
+          num_questions: 3,
+          difficulty: 'auto',
+          question_types: [],
+          per_type_counts: {},
+          paper_path: 'parsed-exam',
+          max_questions: 12,
+        },
+        capabilityConfigConfirmed: true,
+      })
+    )
+    const view = openStoredQuizSession('quiz-2')
+    await waitFor(() => expect(configuredQuizMode()).toBe('mimic'))
+    expect(fixture.viewer.focusActivityHome).not.toHaveBeenCalled()
+    expect(viewerProps()?.open).toBe(false)
+    expect(
+      JSON.parse(window.localStorage.getItem('dt:chat:capability-config:quiz-2') || '{}')
+        .quizConfig.mode
+    ).toBe('mimic')
+    view.unmount()
+  })
+
+  it('opens the settings sheet when the learner picks Quiz in the composer', async () => {
+    const view = renderWorkspace()
+    const onSelectCapability = fixture.composerProps?.onSelectCapability as (value: string) => void
+    act(() => {
+      onSelectCapability('deep_question')
+      applyState({ activeCapability: 'deep_question' })
+      view.rerender(<ChatWorkspace />)
+    })
+    expect(fixture.adapter.setCapability).toHaveBeenCalledWith('deep_question')
+    expect(fixture.viewer.focusActivityHome).toHaveBeenCalledTimes(1)
+    expect(viewerProps()?.open).toBe(true)
+    view.unmount()
+  })
+
+  it('does not reopen the sheet when Quiz is picked again while already selected', async () => {
+    fixture.routeSessionId = null
+    applyState({ activeCapability: 'deep_question' })
+    const view = renderWorkspace()
+    fixture.viewer.focusActivityHome.mockClear()
+    const onSelectCapability = fixture.composerProps?.onSelectCapability as (value: string) => void
+    act(() => {
+      onSelectCapability('deep_question')
+      view.rerender(<ChatWorkspace />)
+    })
+    expect(fixture.viewer.focusActivityHome).not.toHaveBeenCalled()
     view.unmount()
   })
 })

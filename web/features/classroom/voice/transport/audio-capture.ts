@@ -223,6 +223,8 @@ export class AudioCapture {
   lastRms = 0;
   private _resumePromise: Promise<unknown> | null = null;
   private _stateHandler: (() => void) | null = null;
+  private _startGeneration = 0;
+  private _startPromise: Promise<CaptureAnalyser> | null = null;
 
   constructor({
     AudioContextCtor = (captureGlobals().AudioContext ?? captureGlobals().webkitAudioContext) as AudioCaptureOptions['AudioContextCtor'],
@@ -290,55 +292,113 @@ export class AudioCapture {
     return { ok: true, reason: null };
   }
 
-  async start(): Promise<CaptureAnalyser> {
-    if (this.active && this.analyser) return this.analyser;
-    const ctx = this.#ensureContext();
-    if (typeof this.getMedia !== 'function') {
-      throw new Error('getUserMedia indisponível neste navegador');
-    }
-    // getUserMedia é chamado no mesmo gesto (antes de qualquer await aqui).
-    const stream = await this.getMedia(AUDIO_CONSTRAINTS);
-    if (!stream?.getAudioTracks?.().length) throw new Error('Microfone não entregou faixas de áudio');
-    if (this._resumePromise) {
-      try { await this._resumePromise; } catch (error) { this.#issue('resume', error); }
-      this._resumePromise = null;
-    }
+  start(): Promise<CaptureAnalyser> {
+    if (this.active && this.analyser) return Promise.resolve(this.analyser);
+    if (this._startPromise) return this._startPromise;
 
-    this.stream = stream;
-    const track = stream.getAudioTracks()[0];
-    this.track = track;
-    if (track.muted) this.#issue('track_muted');
-    track.addEventListener('mute', () => this.#issue('track_muted'));
-    track.addEventListener('unmute', () => this.#issue('track_unmuted'));
-    track.addEventListener('ended', () => this.#issue('track_ended'));
-    this._stateHandler = () => {
-      const state = ctx.state;
-      if (state === 'interrupted') this.#issue('context_interrupted');
-      if (state === 'running') this.signalIssues = this.signalIssues.filter((i) => i.kind !== 'context_interrupted');
-      this.onStateChange({ state, at: this.now() });
-    };
-    ctx.addEventListener?.('statechange', this._stateHandler);
-
-    this.source = ctx.createMediaStreamSource(stream);
-    this.analyser = ctx.createAnalyser();
-    this.analyser.fftSize = 1024;
-    this.analyser.smoothingTimeConstant = 0;
-    this.silentGain = ctx.createGain();
-    this.silentGain.gain.value = 0;
-
-    await this.#attachProcessor();
-    this.source.connect(this.analyser);
-    this.analyser.connect(this.node as CaptureProcessor);
-    (this.node as CaptureProcessor).connect(this.silentGain);
-    this.silentGain.connect(ctx.destination);
-
-    this.active = true;
-    this.recordingSince = this.now();
-    return this.analyser;
+    const generation = this._startGeneration;
+    const pending = this.#start(generation);
+    this._startPromise = pending;
+    void pending.finally(() => {
+      if (this._startPromise === pending) this._startPromise = null;
+    }).catch(() => {});
+    return pending;
   }
 
-  async #attachProcessor(): Promise<void> {
-    const ctx = this.context as CaptureContext;
+  async #start(generation: number): Promise<CaptureAnalyser> {
+    const ensureCurrent = () => {
+      if (generation === this._startGeneration) return;
+      const error = new Error('Captura de microfone cancelada');
+      error.name = 'AbortError';
+      throw error;
+    };
+
+    try {
+      const ctx = this.#ensureContext();
+      if (typeof this.getMedia !== 'function') {
+        throw new Error('getUserMedia indisponível neste navegador');
+      }
+      // getUserMedia é chamado no mesmo gesto (antes de qualquer await aqui).
+      const stream = await this.getMedia(AUDIO_CONSTRAINTS);
+      if (generation !== this._startGeneration) {
+        for (const track of stream?.getTracks?.() ?? []) track.stop();
+        ensureCurrent();
+      }
+      if (!stream?.getAudioTracks?.().length) {
+        for (const track of stream?.getTracks?.() ?? []) track.stop();
+        throw new Error('Microfone não entregou faixas de áudio');
+      }
+      // Expose the acquired stream before awaiting AudioContext.resume(): stop()
+      // must be able to release its tracks even while that promise is pending.
+      this.stream = stream;
+      if (this._resumePromise) {
+        const resumePromise = this._resumePromise;
+        try {
+          await resumePromise;
+        } catch (error) {
+          if (generation === this._startGeneration) this.#issue('resume', error);
+        } finally {
+          if (this._resumePromise === resumePromise) this._resumePromise = null;
+        }
+      }
+      if (generation !== this._startGeneration) {
+        for (const track of stream.getTracks()) track.stop();
+        ensureCurrent();
+      }
+
+      const track = stream.getAudioTracks()[0];
+      this.track = track;
+      if (track.muted) this.#issue('track_muted');
+      track.addEventListener('mute', () => this.#issue('track_muted'));
+      track.addEventListener('unmute', () => this.#issue('track_unmuted'));
+      track.addEventListener('ended', () => this.#issue('track_ended'));
+      this._stateHandler = () => {
+        const state = ctx.state;
+        if (state === 'interrupted') this.#issue('context_interrupted');
+        if (state === 'running') this.signalIssues = this.signalIssues.filter((i) => i.kind !== 'context_interrupted');
+        this.onStateChange({ state, at: this.now() });
+      };
+      ctx.addEventListener?.('statechange', this._stateHandler);
+
+      this.source = ctx.createMediaStreamSource(stream);
+      this.analyser = ctx.createAnalyser();
+      this.analyser.fftSize = 1024;
+      this.analyser.smoothingTimeConstant = 0;
+      this.silentGain = ctx.createGain();
+      this.silentGain.gain.value = 0;
+
+      await this.#attachProcessor(ctx, generation);
+      ensureCurrent();
+      this.source.connect(this.analyser);
+      this.analyser.connect(this.node as CaptureProcessor);
+      (this.node as CaptureProcessor).connect(this.silentGain);
+      this.silentGain.connect(ctx.destination);
+
+      this.active = true;
+      this.recordingSince = this.now();
+      return this.analyser;
+    } catch (error) {
+      // A stopped attempt may settle after a newer start has taken ownership
+      // of this instance. Its cleanup must not stop the newer attempt.
+      if (generation === this._startGeneration) this.stop();
+      throw error;
+    }
+  }
+
+  async #attachProcessor(ctx: CaptureContext, generation: number): Promise<void> {
+    let workletUrl: string | null = null;
+    let createdNode: CaptureProcessor | null = null;
+    const ensureCurrent = () => {
+      if (generation === this._startGeneration) return;
+      const error = new Error('Captura de microfone cancelada');
+      error.name = 'AbortError';
+      throw error;
+    };
+    const releaseWorkletUrl = () => {
+      if (workletUrl && !this.createWorkletUrl) globalThis.URL?.revokeObjectURL(workletUrl);
+      workletUrl = null;
+    };
+
     // AudioWorklet é preferencial: roda na thread de áudio e não sofre
     // engasgos da UI. Blob URL gerada localmente (sem CDN e sem arquivo extra).
     try {
@@ -348,32 +408,49 @@ export class AudioCapture {
       const blob = typeof Blob === 'function'
         ? new Blob([WORKLET_SOURCE], { type: 'text/javascript' }) : null;
       if (!blob || !globalThis.URL?.createObjectURL) throw new Error('Blob URL indisponível');
-      this.workletUrl = this.createWorkletUrl
+      workletUrl = this.createWorkletUrl
         ? this.createWorkletUrl(WORKLET_SOURCE) : globalThis.URL.createObjectURL(blob);
-      await ctx.audioWorklet.addModule(this.workletUrl);
-      this.node = new this.AudioWorkletNodeCtor(ctx, 'tutor-capture', {
+      await ctx.audioWorklet.addModule(workletUrl);
+      ensureCurrent();
+      createdNode = new this.AudioWorkletNodeCtor(ctx, 'tutor-capture', {
         numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
         processorOptions: { chunkSize: 2048 },
       });
       const handler: WorkletMessageHandler = ({ data }) => {
-        if (data instanceof Float32Array) this.#acceptFrames(data);
+        if (data instanceof Float32Array) this.#acceptFrames(data, generation);
       };
-      if (this.node.port) this.node.port.onmessage = handler;
+      if (createdNode.port) createdNode.port.onmessage = handler;
+      this.workletUrl = workletUrl;
+      this.node = createdNode;
       this.nodeKind = 'audioworklet';
+      createdNode = null;
+      workletUrl = null;
       return;
     } catch (error) {
+      try { createdNode?.disconnect(); } catch { /* nó ainda não estava conectado */ }
+      if (generation !== this._startGeneration) {
+        releaseWorkletUrl();
+        const cancelled = new Error('Captura de microfone cancelada');
+        cancelled.name = 'AbortError';
+        throw cancelled;
+      }
+      releaseWorkletUrl();
       this.#issue('audioworklet_fallback', error);
     }
+    ensureCurrent();
     // Fallback legado: ScriptProcessor ligado ao destino silencioso.
     if (typeof ctx.createScriptProcessor !== 'function') throw new Error('Nó de captura indisponível');
-    this.node = ctx.createScriptProcessor(4096, 1, 1);
-    this.node.onaudioprocess = (event) => {
-      this.#acceptFrames(new Float32Array(event.inputBuffer.getChannelData(0)));
+    createdNode = ctx.createScriptProcessor(4096, 1, 1);
+    createdNode.onaudioprocess = (event) => {
+      this.#acceptFrames(new Float32Array(event.inputBuffer.getChannelData(0)), generation);
     };
+    ensureCurrent();
+    this.node = createdNode;
     this.nodeKind = 'scriptprocessor';
   }
 
-  #acceptFrames(data: Float32Array): void {
+  #acceptFrames(data: Float32Array, generation: number): void {
+    if (generation !== this._startGeneration) return;
     this.framesReceived += data.length;
     if (!this.active) return;
     let sum = 0;
@@ -466,6 +543,10 @@ export class AudioCapture {
   }
 
   stop(): void {
+    this._startGeneration += 1;
+    // Let a caller retry this instance immediately. The old promise keeps its
+    // own result, and its identity-checked finally cannot clear a newer start.
+    this._startPromise = null;
     if (this.node) {
       this.node.port?.postMessage?.({ type: 'stop' });
       try { this.node.disconnect(); } catch { /* já desconectado */ }

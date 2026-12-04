@@ -685,9 +685,10 @@ _PERSONAL_PAGE_ROUTES = frozenset(
 _LEARNER_SETTINGS_WRITE_ROUTES = frozenset(
     {
         # UI preferences resolve through the per-user path service into the
-        # caller's OWN workspace (interface.json) — saving theme/language is
-        # safe for learning accounts.
+        # caller's account-owned interface.json. Classroom remains on the chat
+        # surface because its opt-in exposes Classroom navigation, not access.
         ("PUT", "/api/settings/ui"),
+        ("PUT", "/api/settings/classroom-enabled"),
         *_PERSONAL_PAGE_ROUTES,
         # Per-user settings draft document. Applying a draft to the runtime
         # catalog stays admin-gated in the endpoint itself.

@@ -198,6 +198,16 @@ class FakeMouth implements MouthController {
   }
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 function makeHarness({
   transcricao = "Olá doutor, explora a derivada.",
   clip = true,
@@ -277,6 +287,284 @@ beforeEach(() => {
 });
 
 describe("useVoiceSession", () => {
+  it("deduplica starts enquanto a permissão do microfone está pendente", async () => {
+    const h = makeHarness();
+    const permission = deferred<Awaited<ReturnType<FakeCapture["start"]>>>();
+    h.capture.start = vi.fn(() => {
+      h.capture.started += 1;
+      return permission.promise;
+    });
+    const { result } = renderHook(() => useVoiceSession(h.deps));
+    let firstStart!: Promise<void>;
+
+    act(() => {
+      firstStart = result.current.start();
+      void result.current.start();
+    });
+    await waitFor(() => expect(h.capture.started).toBe(1));
+    expect(FakeVad.last).toBeNull();
+
+    await act(async () => {
+      permission.resolve(h.capture.analyser);
+      await firstStart;
+    });
+    expect(h.capture.started).toBe(1);
+    expect(FakeVad.last?.started).toBe(1);
+  });
+
+  it("para uma captura tardia quando a sessão é interrompida durante a permissão", async () => {
+    const h = makeHarness();
+    const permission = deferred<Awaited<ReturnType<FakeCapture["start"]>>>();
+    h.capture.start = vi.fn(() => {
+      h.capture.started += 1;
+      return permission.promise;
+    });
+    const { result } = renderHook(() => useVoiceSession(h.deps));
+    let pendingStart!: Promise<void>;
+
+    act(() => {
+      pendingStart = result.current.start();
+    });
+    await waitFor(() => expect(h.capture.started).toBe(1));
+    act(() => result.current.stop());
+
+    await act(async () => {
+      permission.resolve(h.capture.analyser);
+      await pendingStart;
+    });
+    expect(FakeVad.last).toBeNull();
+    expect(h.capture.stopped).toBe(1);
+    expect(h.setSessionType).toHaveBeenLastCalledWith("playback");
+    expect(result.current.phase).toBe("idle");
+  });
+
+  it("cancela a inicialização pendente quando a sessão é interrompida", async () => {
+    const h = makeHarness();
+    const permission = deferred<Awaited<ReturnType<FakeCapture["start"]>>>();
+    h.capture.start = vi.fn(() => {
+      h.capture.started += 1;
+      return permission.promise;
+    });
+    const { result } = renderHook(() => useVoiceSession(h.deps));
+    let pendingStart!: Promise<void>;
+
+    act(() => {
+      pendingStart = result.current.start();
+    });
+    await waitFor(() => expect(h.capture.started).toBe(1));
+    act(() => result.current.interrupt());
+    expect(h.capture.stopped).toBeGreaterThanOrEqual(1);
+    expect(h.output.stopped).toBeGreaterThanOrEqual(1);
+
+    await act(async () => {
+      permission.resolve(h.capture.analyser);
+      await pendingStart;
+    });
+    await waitFor(() => expect(result.current.phase).toBe("interrupted"));
+    expect(h.capture.stopped).toBe(1);
+    expect(FakeVad.last).toBeNull();
+    expect(h.setSessionType).toHaveBeenLastCalledWith("playback");
+  });
+
+  it("a segunda alternância cancela a inicialização pendente", async () => {
+    const h = makeHarness();
+    const permission = deferred<Awaited<ReturnType<FakeCapture["start"]>>>();
+    h.capture.start = vi.fn(() => {
+      h.capture.started += 1;
+      return permission.promise;
+    });
+    const { result } = renderHook(() => useVoiceSession(h.deps));
+
+    act(() => result.current.toggleMic());
+    await waitFor(() => expect(h.capture.started).toBe(1));
+    act(() => result.current.toggleMic());
+    expect(h.capture.stopped).toBeGreaterThanOrEqual(1);
+
+    await act(async () => {
+      permission.resolve(h.capture.analyser);
+      await permission.promise;
+    });
+    await waitFor(() => expect(result.current.phase).toBe("idle"));
+    expect(h.capture.stopped).toBe(1);
+    expect(FakeVad.last).toBeNull();
+    expect(h.setSessionType).toHaveBeenLastCalledWith("playback");
+  });
+
+  it.each(["stop", "interrupt"] as const)(
+    "permite reiniciar após %s antes de concluir a tentativa cancelada",
+    async (action) => {
+      const h = makeHarness();
+      const firstPermission = deferred<Awaited<ReturnType<FakeCapture["start"]>>>();
+      const secondPermission = deferred<Awaited<ReturnType<FakeCapture["start"]>>>();
+      const firstCapture = h.capture;
+      const secondCapture = new FakeCapture(null);
+      const secondOutput = new FakeOutput();
+      firstCapture.start = vi.fn(() => {
+        firstCapture.started += 1;
+        return firstPermission.promise;
+      });
+      secondCapture.start = vi.fn(() => {
+        secondCapture.started += 1;
+        return secondPermission.promise;
+      });
+      const { result } = renderHook(() => useVoiceSession(h.deps));
+      let firstStart!: Promise<void>;
+      let secondStart!: Promise<void>;
+
+      act(() => {
+        firstStart = result.current.start();
+      });
+      await waitFor(() => expect(firstCapture.started).toBe(1));
+      if (action === "stop") act(() => result.current.stop());
+      else act(() => result.current.interrupt());
+
+      h.deps.createCapture = () => secondCapture;
+      h.deps.createOutput = () => secondOutput;
+      act(() => {
+        secondStart = result.current.start();
+      });
+      await waitFor(() => expect(secondCapture.started).toBe(1));
+      expect(h.setSessionType).toHaveBeenLastCalledWith("play-and-record");
+
+      await act(async () => {
+        firstPermission.resolve(firstCapture.analyser);
+        await firstStart;
+      });
+      expect(h.setSessionType).toHaveBeenLastCalledWith("play-and-record");
+      expect(secondOutput.stopped).toBe(0);
+      expect(secondCapture.stopped).toBe(0);
+
+      act(() => void result.current.start());
+      expect(secondCapture.start).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        secondPermission.resolve(secondCapture.analyser);
+        await secondStart;
+      });
+      expect(FakeVad.last?.started).toBe(1);
+      expect(result.current.phase).toBe("listening");
+    },
+  );
+
+  it.each([
+    { action: "stop" as const, oldCompletion: "resolve" as const },
+    { action: "interrupt" as const, oldCompletion: "reject" as const },
+  ])(
+    "does not let stale $oldCompletion from $action cancel a reused capture instance",
+    async ({ action, oldCompletion }) => {
+      const h = makeHarness();
+      const firstPermission = deferred<Awaited<ReturnType<FakeCapture["start"]>>>();
+      const secondPermission = deferred<Awaited<ReturnType<FakeCapture["start"]>>>();
+      h.capture.start = vi.fn()
+        .mockImplementationOnce(() => firstPermission.promise)
+        .mockImplementationOnce(() => secondPermission.promise);
+      const { result } = renderHook(() => useVoiceSession(h.deps));
+      let firstStart!: Promise<void>;
+      let secondStart!: Promise<void>;
+
+      act(() => {
+        firstStart = result.current.start();
+      });
+      await waitFor(() => expect(h.capture.start).toHaveBeenCalledTimes(1));
+      if (action === "stop") act(() => result.current.stop());
+      else act(() => result.current.interrupt());
+      expect(h.capture.stopped).toBe(1);
+      expect(h.output.stopped).toBe(1);
+
+      act(() => {
+        secondStart = result.current.start();
+      });
+      await waitFor(() => expect(h.capture.start).toHaveBeenCalledTimes(2));
+
+      await act(async () => {
+        if (oldCompletion === "resolve") {
+          firstPermission.resolve(h.capture.analyser);
+        } else {
+          firstPermission.reject(new Error("cancelled old permission"));
+        }
+        await firstStart;
+      });
+      expect(h.capture.stopped).toBe(1);
+      expect(h.output.stopped).toBe(1);
+      expect(h.setSessionType).toHaveBeenLastCalledWith("play-and-record");
+
+      await act(async () => {
+        secondPermission.resolve(h.capture.analyser);
+        await secondStart;
+      });
+      expect(h.capture.stopped).toBe(1);
+      expect(h.output.stopped).toBe(1);
+      expect(FakeVad.last?.started).toBe(1);
+      expect(result.current.phase).toBe("listening");
+
+      act(() => result.current.stop());
+      expect(h.capture.stopped).toBe(2);
+      expect(h.output.stopped).toBe(2);
+    },
+  );
+
+  it.each(["stop", "interrupt", "unmount"] as const)(
+    "descarta a transcrição que termina depois de %s",
+    async (action) => {
+      const h = makeHarness();
+      const transcription = deferred<string>();
+      h.transcribe.mockImplementation(() => transcription.promise);
+      const { result, unmount } = renderHook(() => useVoiceSession(h.deps));
+
+      await falar(h, result);
+      await waitFor(() => expect(h.transcribe).toHaveBeenCalledTimes(1));
+      if (action === "stop") act(() => result.current.stop());
+      else if (action === "interrupt") act(() => result.current.interrupt());
+      else unmount();
+
+      await act(async () => {
+        transcription.resolve("Texto atrasado que não deve ser enviado.");
+        await transcription.promise;
+      });
+      expect(fixture.chat.sendMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it("limpa a saída e restaura playback se a captura falha após adquirir o microfone", async () => {
+    const h = makeHarness();
+    h.capture.start = vi.fn(async () => {
+      h.capture.started += 1;
+      throw new Error("falha ao conectar processador de áudio");
+    });
+    const { result } = renderHook(() => useVoiceSession(h.deps));
+
+    await act(async () => {
+      await result.current.start();
+    });
+
+    expect(h.capture.stopped).toBe(1);
+    expect(h.output.stopped).toBe(1);
+    expect(h.setSessionType).toHaveBeenLastCalledWith("playback");
+    expect(result.current.phase).toBe("error");
+  });
+
+  it("não agenda TTS quando a sessão é parada antes de executar a microtask", async () => {
+    const h = makeHarness();
+    const { result, rerender } = renderHook(() => useVoiceSession(h.deps));
+    await falar(h, result);
+    await waitFor(() => expect(fixture.chat.sendMessage).toHaveBeenCalled());
+
+    const queued: Array<() => void> = [];
+    const queueMicrotask = vi.spyOn(globalThis, "queueMicrotask").mockImplementation((callback) => {
+      queued.push(callback);
+    });
+    fixture.chat.state.messages = [
+      { id: 22, role: "assistant", content: "Resposta que não deve tocar." },
+    ];
+    act(() => rerender());
+    expect(queued.length).toBeGreaterThan(0);
+    act(() => result.current.stop());
+    queueMicrotask.mockRestore();
+    queued.forEach((callback) => callback());
+
+    expect(FakeTts.last).toBeNull();
+  });
+
   it("fala → transcrição corrigida → sendMessage, com contexto e sessão compartilhados", async () => {
     const h = makeHarness();
     const { result } = renderHook(() => useVoiceSession(h.deps));
