@@ -370,6 +370,36 @@ describe('captura de microfone', () => {
     capture.stop();
   });
 
+  it('ignora quadros enfileirados da captura anterior depois do retry', async () => {
+    const ctx = fakeContext();
+    const tracks = [fakeTrack(), fakeTrack()];
+    const streams = tracks.map((track) => ({
+      getTracks: () => [track],
+      getAudioTracks: () => [track],
+    } as unknown as MediaStream));
+    let streamIndex = 0;
+    const capture = new AudioCapture({
+      context: ctx as unknown as CaptureContext,
+      getMedia: () => Promise.resolve(streams[streamIndex++]!),
+      AudioWorkletNodeCtor: FakeWorkletNode as unknown as NonNullable<ConstructorParameters<typeof AudioCapture>[0]>['AudioWorkletNodeCtor'],
+      createWorkletUrl: () => 'blob:queued-frame-retry-worklet',
+    });
+
+    await capture.start();
+    const handlerAntigo = capture.node?.port?.onmessage as WorkletMessageHandler;
+    capture.stop();
+    await capture.start();
+    const handlerNovo = capture.node?.port?.onmessage as WorkletMessageHandler;
+
+    handlerAntigo({ data: new Float32Array([0.9]) });
+    expect(capture.chunks).toHaveLength(0);
+
+    const quadroNovo = new Float32Array([0.4, 0.5]);
+    handlerNovo({ data: quadroNovo });
+    expect(capture.chunks).toEqual([quadroNovo]);
+    capture.stop();
+  });
+
   it('finaliza clipe WAV RIFF a 16 kHz com pre-roll e padding', async () => {
     const { capture } = harness({ sampleRate: 48000 });
     await capture.start();

@@ -417,7 +417,7 @@ export class AudioCapture {
         processorOptions: { chunkSize: 2048 },
       });
       const handler: WorkletMessageHandler = ({ data }) => {
-        if (data instanceof Float32Array) this.#acceptFrames(data);
+        if (data instanceof Float32Array) this.#acceptFrames(data, generation);
       };
       if (createdNode.port) createdNode.port.onmessage = handler;
       this.workletUrl = workletUrl;
@@ -442,14 +442,15 @@ export class AudioCapture {
     if (typeof ctx.createScriptProcessor !== 'function') throw new Error('Nó de captura indisponível');
     createdNode = ctx.createScriptProcessor(4096, 1, 1);
     createdNode.onaudioprocess = (event) => {
-      this.#acceptFrames(new Float32Array(event.inputBuffer.getChannelData(0)));
+      this.#acceptFrames(new Float32Array(event.inputBuffer.getChannelData(0)), generation);
     };
     ensureCurrent();
     this.node = createdNode;
     this.nodeKind = 'scriptprocessor';
   }
 
-  #acceptFrames(data: Float32Array): void {
+  #acceptFrames(data: Float32Array, generation: number): void {
+    if (generation !== this._startGeneration) return;
     this.framesReceived += data.length;
     if (!this.active) return;
     let sum = 0;
